@@ -684,13 +684,12 @@ namespace Tests
         }
 
         [Test, Timeout(10000)]
-        public void NamedArgs_OnClassConstructor_AreNotSupported_SyntaxError()
+        public void NamedArgs_OnClassConstructor_AreMatchedByName()
         {
-            // Constructor argument lists only accept positional expressions.
-            // This used to hang the parser; now it must be a clean error.
-            Assert.Throws<WarScript.Exception.SyntaxException>(() => TestHelper.Run(
-                "named_ctor",
-                "class P(x, y) end\np = new P(y: 2, x: 1)"));
+            // Constructor argument lists take named arguments like a call's.
+            // This once hung the parser, then was a syntax error.
+            var output = Run("class P(x, y) end\np = new P(y: 2, x: 1)\nprint \"\" + p.x + p.y");
+            Assert.AreEqual("12", output[0]);
         }
 
         // ────────────────────────────────────────────────
