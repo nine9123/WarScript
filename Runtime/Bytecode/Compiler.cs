@@ -145,6 +145,15 @@ namespace WarScript.Bytecode
         /// <summary>The name of the class whose method or body is being compiled, for <see cref="_classFields"/> errors.</summary>
         private string? _className;
 
+        /// <summary>
+        /// The class whose method or body is being compiled: a <c>new</c>
+        /// there finds classes from its definition scope (the frame's
+        /// <c>Definitions</c>), which <see cref="FindConstructorClass"/>
+        /// needs to match named constructor arguments. Null elsewhere
+        /// (lambdas included: their frame takes the caller's).
+        /// </summary>
+        private ClassDefinition? _classDefinition;
+
         /// <summary>The body's locals assigned so far, in source order (read before assignment, PROP-9).</summary>
         private readonly HashSet<string> _assignedSoFar = new();
 
@@ -236,7 +245,8 @@ namespace WarScript.Bytecode
                 CompileClassDef(classDef);
         }
 
-        private void CompileFunctionDef(FunctionDefinition funcDef, string? className = null, HashSet<string>? classFields = null)
+        private void CompileFunctionDef(FunctionDefinition funcDef, string? className = null, HashSet<string>? classFields = null,
+            ClassDefinition? classDefinition = null)
         {
             if (funcDef.Compiled != null) return;
             if (funcDef.Statement == null) return; // native function
@@ -249,6 +259,7 @@ namespace WarScript.Bytecode
             child._line = Line(funcDef.Statement);
             child.SetColumn(funcDef.Statement.Column);
             child._className = className;
+            child._classDefinition = classDefinition;
             child._classFields = classFields;
 
             child.BeginBody(funcDef.Details.Arguments, funcDef.Statement);
@@ -285,7 +296,7 @@ namespace WarScript.Bytecode
             foreach (var funcDef in classScope.Functions)
             {
                 if (funcDef is NativeFunctionDefinition) continue;
-                try { CompileFunctionDef(funcDef, className, fields); }
+                try { CompileFunctionDef(funcDef, className, fields, classDef); }
                 catch (SyntaxException e) when (_script.RecoverFromCompileError(e)) { }
             }
 
@@ -431,6 +442,7 @@ namespace WarScript.Bytecode
             child.SetColumn(classDef.Statement.Column);
             child._classBody = true;
             child._className = classDef.ClassDetails.Name;
+            child._classDefinition = classDef;
             child._classFields = fields;
             child._constructorParameters = classDef.ClassDetails.Properties.ToArray();
             child._declaredGlobals = BodyNames.Collect(classDef.ClassDetails.Properties, classDef.Statement, _source, classBody: true).Globals;
@@ -2359,7 +2371,7 @@ namespace WarScript.Bytecode
             var names = ce.ArgumentNames;
             if (names == null) return ce.PropertiesExpressions;
 
-            var classDef = FindConstructorClass(ce.ClassName);
+            var classDef = FindConstructorClass(ce.ClassName, nested);
             if (classDef == null)
             {
                 if (!nested) return ce.PropertiesExpressions;
@@ -2385,39 +2397,50 @@ namespace WarScript.Bytecode
         }
 
         /// <summary>
-        /// The class a named <c>new</c> instantiates: in the scope chain of
-        /// the file being compiled, else in the imports resolved so far, else
-        /// a class of that name nested in a class of this file (the one
-        /// <c>new</c> in a method or <c>obj.new</c> finds) when every such
-        /// class takes the same parameters. Null when there is none.
+        /// The class a named <c>new</c> instantiates, found as the VM will
+        /// find it. A <c>new</c> in a method or class body looks in that
+        /// class's scope chain (its nested classes first), one at the top
+        /// level in the file's; either then in the imports resolved so far.
+        /// A <c>new</c> in a function or lambda runs with its caller's
+        /// definitions, and an <c>obj.new C</c> in the class of <c>obj</c>,
+        /// so any class of that name nested in a class of this file may be
+        /// the one: then every such class, and the one the file's scope
+        /// chain finds, must take the same parameters, else the arguments
+        /// cannot be named (a compile error). Null when there is none.
         /// </summary>
-        private ClassDefinition? FindConstructorClass(string name)
+        private ClassDefinition? FindConstructorClass(string name, bool nested)
         {
             var scope = _script.DefinitionContext.GetScope();
-            var found = scope.GetClass(name) ?? _script.FindImportedClass(name);
-            if (found != null) return found;
+            if (!nested && _classDefinition != null)
+            {
+                var own = _classDefinition.GetDefinitionScope().GetClass(name) ?? _script.FindImportedClass(name);
+                if (own != null) return own;
+            }
 
-            ClassDefinition? nested = null;
+            var found = scope.GetClass(name) ?? _script.FindImportedClass(name);
+            if (found != null && !nested && _functionDepth == 0 && _classDefinition == null) return found;
+
+            var candidate = found;
             var ambiguous = false;
             void Search(DefinitionScope s)
             {
                 foreach (var c in s.ClassDefinitions)
                 {
                     var inner = c.GetDefinitionScope();
-                    var candidate = inner.GetOwnClass(name);
-                    if (candidate != null)
+                    var nestedClass = inner.GetOwnClass(name);
+                    if (nestedClass != null)
                     {
-                        if (nested == null) nested = candidate;
-                        else if (!SameParameters(nested, candidate)) ambiguous = true;
+                        if (candidate == null) candidate = nestedClass;
+                        else if (!SameParameters(candidate, nestedClass)) ambiguous = true;
                     }
                     Search(inner);
                 }
             }
             Search(scope);
             if (ambiguous)
-                throw new CompileError("Class '" + name + "' is ambiguous: several nested classes of that name take different parameters, so its arguments cannot be named",
+                throw new CompileError("Class '" + name + "' is ambiguous: classes of that name that this 'new' may create take different parameters, so its arguments cannot be named",
                     _source, _line, _column);
-            return nested;
+            return candidate;
         }
 
         private static bool SameParameters(ClassDefinition a, ClassDefinition b)

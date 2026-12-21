@@ -330,9 +330,13 @@ both name their parameters `a, b`) is an error.
 arguments by constructor parameter name, as for a function call (section 5): a
 parameter given no argument is null, the arguments are evaluated in parameter
 order, and naming a parameter twice, or one the class does not have, is a
-compile error. The class may be defined below the `new`. For `obj.new C(...)`
-the class must be found at compile time (a class of that name nested in a class
-of the file, every such class taking the same parameters).
+compile error. The class may be defined below the `new`. The names are matched
+against the class the `new` will create: in a method or class body the one that
+class's scope finds (its nested classes first), at the top level the file's.
+In a function or lambda (which create what their caller's scope finds) and for
+`obj.new C(...)`, every class `C` that may be meant (the file's, and those
+nested in its classes) must take the same parameters, and at least one must be
+known at compile time; otherwise naming the arguments is a compile error.
 
 **The class body** runs as the constructor. In it, a bare name reads a field of
 the instance and falls back to a global; a bare assignment declares (and

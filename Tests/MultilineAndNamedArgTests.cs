@@ -358,7 +358,6 @@ print total";
             // inc[1]+inc[2]+inc[3] = 2+3+4 = 9  (range 1..4 is exclusive upper: 1,2,3)
             Assert.AreEqual(new[] { "9" }, Run(src));
         }
-    
 
         // ─────────────────────────────────────────────────────────────
         // Named constructor arguments (goldens: language/named_constructor_*.ws)
@@ -442,6 +441,78 @@ end
 a = new A
 p = a.new Part(y: 2, x: 1)
 print p.x + "","" + p.y";
+            Assert.AreEqual(new[] { "1,2" }, Run(src));
+        }
+
+        [Test]
+        public void NamedConstructorArguments_InAMethod_MatchTheClassNestedInItsClass()
+        {
+            // The VM finds the nested C(b, a) from the method's class, not the
+            // top-level C(a, b): the names must be matched against that one.
+            var src = @"
+class C(a, b)
+end
+class A()
+  class C(b, a)
+  end
+  fun make()
+    return new C(a: 1, b: 2)
+  end
+end
+c = (new A()).make()
+print c.a + "","" + c.b";
+            Assert.AreEqual(new[] { "1,2" }, Run(src));
+        }
+
+        [Test]
+        public void NamedConstructorArguments_InAFunction_WithAShadowingNestedClass_AreACompileError()
+        {
+            // A function's 'new' runs with its caller's definitions: called
+            // from a method of A it would create A's nested C.
+            var result = Compile(
+                "class C(a, b)\n" +
+                "end\n" +
+                "class A()\n" +
+                "  class C(b, a)\n" +
+                "  end\n" +
+                "end\n" +
+                "fun make()\n" +
+                "  return new C(a: 1, b: 2)\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Class 'C' is ambiguous", result.Diagnostics[0].Message);
+        }
+
+        [Test]
+        public void NamedNestedConstructorArguments_WithATopLevelClassOfOtherParameters_AreACompileError()
+        {
+            var result = Compile(
+                "class Part(x, y)\n" +
+                "end\n" +
+                "class A()\n" +
+                "  class Part(y, x)\n" +
+                "  end\n" +
+                "end\n" +
+                "a = new A\n" +
+                "p = a.new Part(x: 1, y: 2)\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Class 'Part' is ambiguous", result.Diagnostics[0].Message);
+        }
+
+        [Test]
+        public void NamedConstructorArguments_AtTheTopLevel_MatchTheTopLevelClass()
+        {
+            var src = @"
+class C(a, b)
+end
+class A()
+  class C(b, a)
+  end
+end
+c = new C(b: 2, a: 1)
+print c.a + "","" + c.b";
             Assert.AreEqual(new[] { "1,2" }, Run(src));
         }
     }
