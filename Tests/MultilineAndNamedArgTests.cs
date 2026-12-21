@@ -621,6 +621,30 @@ print (new A()).run()";
         }
 
         [Test]
+        public void NamedArguments_InAMethod_WhenTheWholeParameterListFindsAnotherFunction_AreACompileError()
+        {
+            // f(a: 1) finds the top-level f(a, b = 0) at 1 argument, but the
+            // call passes both parameters, and at 2 arguments the method's
+            // class finds its own f(p, q): before, that ran with p = 1.
+            var result = Compile(
+                "fun f(a, b = 0)\n" +
+                "  return 0\n" +
+                "end\n" +
+                "class C()\n" +
+                "  fun f(p, q)\n" +
+                "    return 1\n" +
+                "  end\n" +
+                "  fun go()\n" +
+                "    return f(a: 1)\n" +
+                "  end\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Function 'f' is ambiguous", result.Diagnostics[0].Message);
+            Assert.AreEqual(9, result.Diagnostics[0].Line);
+        }
+
+        [Test]
         public void NamedMethodArguments_AreMatchedByName_WithTheClassBelow()
         {
             var src = @"

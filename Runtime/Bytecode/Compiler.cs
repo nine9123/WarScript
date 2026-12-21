@@ -2457,7 +2457,16 @@ namespace WarScript.Bytecode
         private FunctionDefinition? FindNamedIn(DefinitionScope scope, string name, List<Token.Token> names, bool ownOnly)
         {
             if (ownOnly ? Reaches(scope, name, names.Count, out var exact) : (exact = scope.GetFunction(name, names.Count)) != null)
+            {
+                // The call passes the function's whole parameter list, so
+                // that arity must find the same function at run time: not a
+                // function of a nearer scope (a method `f(p, q)` hiding the
+                // file's `f(a, b = 0)` at 2 arguments, but not at 1).
+                if (!ownOnly && scope.GetFunction(name, exact!.Details.Arguments.Count) != exact)
+                    throw new CompileError("Function '" + name + "' is ambiguous: functions of that name that this call may run take different parameters, so its arguments cannot be named",
+                        _source, _line, _column);
                 return exact;
+            }
 
             var wider = new List<FunctionDefinition>();
             for (var s = scope; s != null; s = ownOnly ? null : s.Parent)
