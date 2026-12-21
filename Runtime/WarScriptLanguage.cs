@@ -100,7 +100,7 @@ namespace WarScript
         /// While <see cref="Compile"/> parses a file: the definitions of every
         /// import resolved so far, latest last, where a named-argument call
         /// looks its function up when the scope chain has none of that name
-        /// (<see cref="FindImportedFunction"/>). Null otherwise.
+        /// (<see cref="ImportScopes"/>, <c>Compiler.CallArguments</c>). Null otherwise.
         /// </summary>
         private List<DefinitionScope>? _parsingImports;
 
@@ -980,20 +980,12 @@ namespace WarScript
         }
 
         /// <summary>
-        /// For a named-argument call the scope chain does not resolve while
-        /// <see cref="Compile"/> parses: the function of that name and arity
-        /// in the import resolved last that has one, or null.
+        /// While <see cref="Compile"/> runs: the definitions of every import
+        /// resolved so far, latest last, where a named-argument call looks
+        /// its function up when the scope chain has none of that name
+        /// (<c>Compiler.CallArguments</c>). Null otherwise.
         /// </summary>
-        internal Context.Definition.FunctionDefinition? FindImportedFunction(string name, int argumentCount)
-        {
-            if (_parsingImports == null) return null;
-            for (int i = _parsingImports.Count - 1; i >= 0; i--)
-            {
-                var found = _parsingImports[i].GetFunction(name, argumentCount);
-                if (found != null) return found;
-            }
-            return null;
-        }
+        internal IReadOnlyList<DefinitionScope>? ImportScopes => _parsingImports;
 
         /// <summary>
         /// For a base class the scope chain does not resolve while
@@ -1100,7 +1092,7 @@ namespace WarScript
         /// definition scopes. A class defined inside a function or a block is
         /// never found by <c>new</c> at runtime, so it is not one.
         /// </summary>
-        private List<ClassDefinition> ModuleSetClasses()
+        internal List<ClassDefinition> ModuleSetClasses()
         {
             var classes = new List<ClassDefinition>();
             void Add(DefinitionScope scope)

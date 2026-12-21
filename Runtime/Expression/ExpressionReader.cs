@@ -338,89 +338,46 @@ namespace WarScript.Expression
         private FunctionExpression ReadFunctionInvocation(Token.Token token)
         {
             var arguments = new List<IExpression>();
+            List<Token.Token>? names = null;
             if (Tokens.PeekSameLine(TokenType.GroupDivider, "("))
             {
                 Tokens.Next(TokenType.GroupDivider, "(");
 
-                // Detect whether arguments are named (first non-whitespace arg is `name:`)
-                // Allocated lazily — only if an argument turns out to be named.
-                // The common case (positional args) never touches this dictionary.
-                Dictionary<string, IExpression>? namedArgs = null;
-                List<Token.Token>? namedTokens = null;
-                var isNamed = false;
+                // Named arguments (all named when the first one is): kept in
+                // source order with their names; the compiler matches them to
+                // the called function's parameters once the file is parsed,
+                // so the function may be defined below the call.
                 var checkedNaming = false;
 
                 while (!Tokens.Peek(TokenType.GroupDivider, ")"))
                 {
-                    // Trailing comma guard: if the next real token is ], stop
-                    if (Tokens.Peek(TokenType.GroupDivider, ")"))
-                        break;
-
                     if (!checkedNaming)
                     {
                         // Peek ahead: if pattern is Variable followed by GroupDivider ":", it's named
-                        isNamed = IsNamedArgumentAhead();
+                        if (IsNamedArgumentAhead()) names = new List<Token.Token>();
                         checkedNaming = true;
                     }
 
                     var before = Tokens.Position;
-                    if (isNamed)
+                    if (names != null)
                     {
                         var argToken = Tokens.Next(TokenType.Variable);
-                        var argName = argToken.Value;
                         Tokens.Next(TokenType.GroupDivider, ":");
-                        var argExpr = ReadExpression(_script, this);
-                        namedArgs ??= new Dictionary<string, IExpression>();
                         // Each name once (T3.8, PROP-29).
-                        if (namedArgs.ContainsKey(argName))
-                            throw new SyntaxException("Argument '" + argName + "' is given twice", argToken.RowNumber, argToken.Column);
-                        namedArgs[argName] = argExpr;
-                        (namedTokens ??= new List<Token.Token>()).Add(argToken);
+                        foreach (var previous in names)
+                            if (previous.Value == argToken.Value)
+                                throw new SyntaxException("Argument '" + argToken.Value + "' is given twice", argToken.RowNumber, argToken.Column);
+                        names.Add(argToken);
                     }
-                    else
-                    {
-                        arguments.Add(ReadExpression(_script, this));
-                    }
+                    arguments.Add(ReadExpression(_script, this));
                     RequireProgress(before, ")");
 
-                    // Consume comma, then re-check for trailing comma before ]
                     if (Tokens.Peek(TokenType.GroupDivider, ","))
                         Tokens.Next();
                 }
                 Tokens.Next(TokenType.GroupDivider, ")");
-
-                // Reorder named args to match declared parameter positions
-                if (isNamed && namedArgs is { Count: > 0 })
-                {
-                    var definition = _script.DefinitionContext.GetScope()
-                        .GetFunction(token.Value, namedArgs.Count)
-                        ?? _script.FindImportedFunction(token.Value, namedArgs.Count);
-
-                    if (definition != null)
-                    {
-                        // Every name must be a parameter (T3.8, PROP-29):
-                        // v1 dropped the argument.
-                        foreach (var named in namedTokens!)
-                            if (!definition.Details.Arguments.Contains(named.Value))
-                                throw new SyntaxException("Function '" + token.Value + "' has no parameter '" + named.Value + "'",
-                                    named.RowNumber, named.Column);
-                        foreach (var paramName in definition.Details.Arguments)
-                        {
-                            if (namedArgs.TryGetValue(paramName, out var expr))
-                                arguments.Add(expr);
-                            else
-                                arguments.Add(_script.NullExpr);
-                        }
-                    }
-                    else
-                    {
-                        // Definition not found yet (forward reference): preserve insertion order
-                        foreach (var expr in namedArgs.Values)
-                            arguments.Add(expr);
-                    }
-                }
             }
-            return new FunctionExpression(_script, token.Value, arguments) { Line = token.RowNumber, Column = token.Column };
+            return new FunctionExpression(_script, token.Value, arguments) { Line = token.RowNumber, Column = token.Column, ArgumentNames = names };
         }
 
         /// <summary>

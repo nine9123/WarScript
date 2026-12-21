@@ -662,7 +662,7 @@ namespace Tests
         public void NamedArgs_UnknownName_IsCompileError()
         {
             // v1 silently dropped an unknown name; T3.8 (PROP-29) rejects it.
-            var e = Assert.Throws<WarScript.Exception.SyntaxException>(() => TestHelper.Run("named_unknown",
+            var e = Assert.Catch<WarScript.Exception.SyntaxException>(() => TestHelper.Run("named_unknown",
                 "fun mk(a, b) return \"\" + a + b end\n" +
                 "print mk(a: 1, zzz: 2)"));
             StringAssert.Contains("Function 'mk' has no parameter 'zzz'", e.Message);
