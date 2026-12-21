@@ -198,7 +198,7 @@ fun greet(name, greeting = "Hello")
     return greeting + ", " + name
 end
 
-# Named arguments
+# Named arguments (constructors too: new Unit(hp: 5, team: "Red"), matched by the compiler, so the class may be below)
 create(team: "Red", name: "Soldier", hp: 100)
 
 # Lambda / first-class functions — fun(...) ... end in expression position

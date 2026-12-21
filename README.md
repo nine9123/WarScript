@@ -502,6 +502,10 @@ compile error, and so is a name that is not a parameter of the function. Named a
 when the call is parsed, so define the function above the call (or in an import): a call to a
 function defined further down passes them in the order written.
 
+Constructors take named arguments too: `new Unit(hp: 100, name: "Soldier")`. They follow the same
+rules (an omitted parameter is `null`; an unknown or repeated name is a compile error), but are
+matched by the compiler once the whole file is parsed, so the class may be defined below the `new`.
+
 #### Multi-line calls
 
 Argument lists may span lines:

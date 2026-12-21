@@ -298,12 +298,33 @@ namespace WarScript.Expression
         private ClassExpression ReadClassInstance(Token.Token token)
         {
             var properties = new List<IExpression>();
+            // Named arguments, as for a function call (all named when the
+            // first one is): kept in source order with their names; the
+            // compiler matches them to the constructor's parameters.
+            List<Token.Token>? names = null;
             if (Tokens.PeekSameLine(TokenType.GroupDivider, "("))
             {
                 Tokens.Next(TokenType.GroupDivider, "(");
+                var checkedNaming = false;
                 while (!Tokens.Peek(TokenType.GroupDivider, ")"))
                 {
+                    if (!checkedNaming)
+                    {
+                        if (IsNamedArgumentAhead()) names = new List<Token.Token>();
+                        checkedNaming = true;
+                    }
+
                     var before = Tokens.Position;
+                    if (names != null)
+                    {
+                        var argToken = Tokens.Next(TokenType.Variable);
+                        Tokens.Next(TokenType.GroupDivider, ":");
+                        // Each name once (PROP-29), as for a function call.
+                        foreach (var previous in names)
+                            if (previous.Value == argToken.Value)
+                                throw new SyntaxException("Argument '" + argToken.Value + "' is given twice", argToken.RowNumber, argToken.Column);
+                        names.Add(argToken);
+                    }
                     properties.Add(ReadExpression(_script, this));
                     RequireProgress(before, ")");
                     if (Tokens.Peek(TokenType.GroupDivider, ","))
@@ -311,7 +332,7 @@ namespace WarScript.Expression
                 }
                 Tokens.Next(TokenType.GroupDivider, ")");
             }
-            return new ClassExpression(_script, token.Value, properties) { Line = token.RowNumber, Column = token.Column };
+            return new ClassExpression(_script, token.Value, properties) { Line = token.RowNumber, Column = token.Column, ArgumentNames = names };
         }
 
         private FunctionExpression ReadFunctionInvocation(Token.Token token)

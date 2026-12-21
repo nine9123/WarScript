@@ -224,7 +224,8 @@ required ones to all of them.
 
 **Named arguments.** `f(team: "Red", hp: 100)` passes arguments by parameter
 name. Naming a parameter twice, or one the function does not have, is a compile
-error when the function is known at compile time.
+error when the function is known at compile time. Constructors take named
+arguments too (section 7).
 
 **Lambdas.** `fun(x) return x * 2 end` in expression position is a function
 value. A lambda sees its own parameters and locals and the globals; reading a
@@ -324,6 +325,14 @@ itself. The number of arguments must equal the number of constructor parameters
 inherits from itself is an error at `new`. A base parameter bound to two
 different arguments (`class C(p, q) : A(q, p), B(p, q)` where `A` and `B`
 both name their parameters `a, b`) is an error.
+
+**Named constructor arguments.** `new Archer(hp: 50, name: "robin")` passes the
+arguments by constructor parameter name, as for a function call (section 5): a
+parameter given no argument is null, the arguments are evaluated in parameter
+order, and naming a parameter twice, or one the class does not have, is a
+compile error. The class may be defined below the `new`. For `obj.new C(...)`
+the class must be found at compile time (a class of that name nested in a class
+of the file, every such class taking the same parameters).
 
 **The class body** runs as the constructor. In it, a bare name reads a field of
 the instance and falls back to a global; a bare assignment declares (and
@@ -452,7 +461,7 @@ Errors:
   the same message the run time would raise;
 - `new` of an unknown class or with the wrong number of arguments; `is`/`as` of
   an unknown class; a repeated parameter or enum member; a named argument given
-  twice or naming no parameter; `obj.x` where no class has `x`; an unknown
+  twice or naming no parameter (of a function or a constructor); `obj.x` where no class has `x`; an unknown
   enum member; `this` or `@x` outside a class or in a lambda; `@x` that is not a
   field of the class (PROP-29);
 - the scope errors of section 6 and the definition errors of section 8;

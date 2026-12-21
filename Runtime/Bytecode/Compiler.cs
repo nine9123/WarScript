@@ -2011,13 +2011,14 @@ namespace WarScript.Bytecode
                     if (nci.Right is ClassExpression nestedCe)
                     {
                         CheckInstanceOperand(nci.Left, "Cannot instantiate nested class on non-class value");
-                        CheckInstantiation(nestedCe, nested: true);
-                        foreach (var arg in nestedCe.PropertiesExpressions)
+                        var nestedArguments = ConstructorArguments(nestedCe, nested: true);
+                        CheckInstantiation(nestedCe, nestedArguments.Count, nested: true);
+                        foreach (var arg in nestedArguments)
                             CompileExpression(arg);
                         var nameIdx = Chunk.AddConstant(WarValue.FromText(nestedCe.ClassName));
                         Chunk.EmitOp(OpCode.NewNestedInstance, _line);
                         Chunk.EmitU16(nameIdx, _line);
-                        EmitArgCount(nestedCe.PropertiesExpressions.Count, _line);
+                        EmitArgCount(nestedArguments.Count, _line);
                     }
                     break;
 
@@ -2328,14 +2329,105 @@ namespace WarScript.Bytecode
         // ── Class instantiation: new ClassName(args) ──
         private void CompileClassInstantiation(ClassExpression ce)
         {
-            CheckInstantiation(ce, nested: false);
-            foreach (var arg in ce.PropertiesExpressions)
+            var arguments = ConstructorArguments(ce, nested: false);
+            CheckInstantiation(ce, arguments.Count, nested: false);
+            foreach (var arg in arguments)
                 CompileExpression(arg);
 
             var nameIdx = Chunk.AddConstant(WarValue.FromText(ce.ClassName));
             Chunk.EmitOp(OpCode.NewInstance, _line);
             Chunk.EmitU16(nameIdx, _line);
-            EmitArgCount(ce.PropertiesExpressions.Count, _line);
+            EmitArgCount(arguments.Count, _line);
+        }
+
+        /// <summary>
+        /// The arguments of <c>new C(...)</c> in constructor parameter order.
+        /// Positional arguments are taken as written; named ones
+        /// (<c>new C(hp: 5, team: "Red")</c>) are matched to the parameters
+        /// of class <c>C</c> by name, a parameter given no argument being
+        /// null — as the parser does for a function call, but here, once the
+        /// whole file is parsed, so the class may be defined below the
+        /// <c>new</c>. A name that is no parameter is a
+        /// <see cref="CompileError"/> at that name; so is a named <c>new</c>
+        /// of a class the compiler cannot find (a nested <c>obj.new C</c>
+        /// whose class is resolved only at run time). An unknown class of a
+        /// plain <c>new</c> keeps the arguments as written and is reported by
+        /// <see cref="WarScriptLanguage.CheckInstantiation"/>.
+        /// </summary>
+        private List<IExpression> ConstructorArguments(ClassExpression ce, bool nested)
+        {
+            var names = ce.ArgumentNames;
+            if (names == null) return ce.PropertiesExpressions;
+
+            var classDef = FindConstructorClass(ce.ClassName);
+            if (classDef == null)
+            {
+                if (!nested) return ce.PropertiesExpressions;
+                throw new CompileError("Class '" + ce.ClassName + "' is not defined: named arguments need a class known at compile time",
+                    _source, _line, ce.Line == _line && ce.Column > 0 ? ce.Column : _column);
+            }
+
+            var parameters = classDef.ClassDetails.Properties;
+            for (int i = 0; i < names.Count; i++)
+                if (!parameters.Contains(names[i].Value))
+                    throw new CompileError("Class '" + ce.ClassName + "' has no parameter '" + names[i].Value + "'",
+                        _source, names[i].RowNumber > 0 ? names[i].RowNumber : _line, names[i].Column);
+
+            var arguments = new List<IExpression>(parameters.Count);
+            foreach (var parameter in parameters)
+            {
+                IExpression argument = _script.NullExpr;
+                for (int i = 0; i < names.Count; i++)
+                    if (names[i].Value == parameter) { argument = ce.PropertiesExpressions[i]; break; }
+                arguments.Add(argument);
+            }
+            return arguments;
+        }
+
+        /// <summary>
+        /// The class a named <c>new</c> instantiates: in the scope chain of
+        /// the file being compiled, else in the imports resolved so far, else
+        /// a class of that name nested in a class of this file (the one
+        /// <c>new</c> in a method or <c>obj.new</c> finds) when every such
+        /// class takes the same parameters. Null when there is none.
+        /// </summary>
+        private ClassDefinition? FindConstructorClass(string name)
+        {
+            var scope = _script.DefinitionContext.GetScope();
+            var found = scope.GetClass(name) ?? _script.FindImportedClass(name);
+            if (found != null) return found;
+
+            ClassDefinition? nested = null;
+            var ambiguous = false;
+            void Search(DefinitionScope s)
+            {
+                foreach (var c in s.ClassDefinitions)
+                {
+                    var inner = c.GetDefinitionScope();
+                    var candidate = inner.GetOwnClass(name);
+                    if (candidate != null)
+                    {
+                        if (nested == null) nested = candidate;
+                        else if (!SameParameters(nested, candidate)) ambiguous = true;
+                    }
+                    Search(inner);
+                }
+            }
+            Search(scope);
+            if (ambiguous)
+                throw new CompileError("Class '" + name + "' is ambiguous: several nested classes of that name take different parameters, so its arguments cannot be named",
+                    _source, _line, _column);
+            return nested;
+        }
+
+        private static bool SameParameters(ClassDefinition a, ClassDefinition b)
+        {
+            var pa = a.ClassDetails.Properties;
+            var pb = b.ClassDetails.Properties;
+            if (pa.Count != pb.Count) return false;
+            for (int i = 0; i < pa.Count; i++)
+                if (pa[i] != pb[i]) return false;
+            return true;
         }
 
         /// <summary>
@@ -2343,10 +2435,10 @@ namespace WarScript.Bytecode
         /// (T3.8, PROP-29): checked once the module set is compiled, at the
         /// class name.
         /// </summary>
-        private void CheckInstantiation(ClassExpression ce, bool nested)
+        private void CheckInstantiation(ClassExpression ce, int arguments, bool nested)
         {
             var onThisLine = ce.Line == _line && ce.Column > 0;
-            _script.CheckInstantiation(ce.ClassName, ce.PropertiesExpressions.Count, nested, _source,
+            _script.CheckInstantiation(ce.ClassName, arguments, nested, _source,
                 _line, onThisLine ? ce.Column : _column);
         }
 
