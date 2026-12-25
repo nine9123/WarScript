@@ -1140,7 +1140,7 @@ namespace WarScript.Bytecode
                             if (DoHandleException(ref fi, ref code, ref constants)) break;
                             return;
                         }
-                        var classDef = FindClassWithMethod(classData.Definition, methodName, argCount, out var methodDef);
+                        var classDef = FindClassWithMethod(classData, methodName, argCount, out var methodDef);
                         if (classDef == null || methodDef == null)
                         {
                             RuntimeError(ScriptErrorKind.NameError, System.FormattableString.Invariant($"Method '{methodName}' with {argCount} args not found"));
@@ -2605,19 +2605,23 @@ namespace WarScript.Bytecode
         /// the class itself, then its bases depth-first in declaration order.
         /// Only the methods a class defines itself count, not what its scope
         /// falls back to: a top-level or native function of that name is not
-        /// a method, and must not hide an inherited one.
+        /// a method, and must not hide an inherited one. A base is the class
+        /// <paramref name="instance"/> has a part of: <c>new</c> looked it up
+        /// from its own site, where the name may mean another class than in
+        /// the deriving class's scope.
         /// </summary>
-        private ClassDefinition? FindClassWithMethod(ClassDefinition classDef, string name, int arity,
+        private ClassDefinition? FindClassWithMethod(ClassData instance, string name, int arity,
             out FunctionDefinition? method)
         {
+            var classDef = instance.Definition;
             method = classDef.GetDefinitionScope().GetOwnFunction(name, arity);
             if (method != null) return classDef;
             if (classDef.BaseTypes.Count == 0) return null;
             _searchedClasses.Clear();
-            return FindInBases(classDef, name, arity, out method);
+            return FindInBases(instance, classDef, name, arity, out method);
         }
 
-        private ClassDefinition? FindInBases(ClassDefinition classDef, string name, int arity,
+        private ClassDefinition? FindInBases(ClassData instance, ClassDefinition classDef, string name, int arity,
             out FunctionDefinition? method)
         {
             method = null;
@@ -2625,11 +2629,11 @@ namespace WarScript.Bytecode
             var scope = classDef.GetDefinitionScope();
             foreach (var baseType in classDef.BaseTypes)
             {
-                var baseDef = scope.GetClass(baseType.Name);
+                var baseDef = instance.GetRelation(baseType.Name)?.Definition ?? scope.GetClass(baseType.Name);
                 if (baseDef == null || Searched(baseDef)) continue;
                 method = baseDef.GetDefinitionScope().GetOwnFunction(name, arity);
                 if (method != null) return baseDef;
-                var result = FindInBases(baseDef, name, arity, out method);
+                var result = FindInBases(instance, baseDef, name, arity, out method);
                 if (result != null) return result;
             }
             return null;
@@ -2644,10 +2648,11 @@ namespace WarScript.Bytecode
         }
 
         /// <summary>
-        /// The classes <see cref="FindInBases"/> has searched. Bases are
-        /// looked up from each class's own scope, which with nested classes
-        /// of the same names can lead back to a class already searched even
-        /// though <c>new</c>, looking from its own site, found no cycle.
+        /// The classes <see cref="FindInBases"/> has searched. A base the
+        /// instance has no part of (<c>new</c> did not find it from its own
+        /// site, such as a class nested in the one deriving from it) is
+        /// looked up from the deriving class's scope, which can lead back to
+        /// a class already searched.
         /// </summary>
         private readonly List<ClassDefinition> _searchedClasses = new();
 
