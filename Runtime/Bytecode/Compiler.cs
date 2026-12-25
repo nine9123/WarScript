@@ -2349,7 +2349,8 @@ namespace WarScript.Bytecode
             var names = call.ArgumentNames;
             if (names == null) return call.ArgumentExpression;
 
-            var definition = method ? FindNamedMethod(call.Name, names) : FindNamedFunction(call.Name, names);
+            var exact = false;
+            var definition = method ? FindNamedMethod(call.Name, names) : FindNamedFunction(call.Name, names, out exact);
             if (definition == null)
                 throw new CompileError((method ? "Method '" : "Function '") + call.Name
                     + "' is not defined: named arguments need a " + (method ? "method" : "function") + " known at compile time",
@@ -2360,6 +2361,9 @@ namespace WarScript.Bytecode
                 if (!parameters.Contains(names[i].Value))
                     throw new CompileError((method ? "Method '" : "Function '") + call.Name + "' has no parameter '" + names[i].Value + "'",
                         _source, names[i].RowNumber > 0 ? names[i].RowNumber : _line, names[i].Column);
+
+            if (!exact)
+                _script.CheckNamedCall(call.Name, definition, method, _source, CallLine(call), CallColumn(call));
 
             var arguments = new List<IExpression>(parameters.Count);
             foreach (var parameter in parameters)
@@ -2379,14 +2383,17 @@ namespace WarScript.Bytecode
         /// methods and nested definitions first), one at the top level in
         /// the file's; either then in the imports resolved so far. A call in
         /// a function or lambda runs with its caller's definitions, so a
-        /// method of that name of any class of this file may be the one:
-        /// then every such method the call could reach, and the function the
-        /// file's scope chain finds, must take the same parameters, else the
-        /// arguments cannot be named (a compile error). Null when there is
+        /// method of that name of any class of this file may be the one
+        /// (<paramref name="exact"/> false): then every such method the call
+        /// could reach, and the function the file's scope chain finds, must
+        /// take the same parameters, else the arguments cannot be named (a
+        /// compile error). The other files are checked by
+        /// <see cref="WarScriptLanguage.CheckNamedCall"/>. Null when there is
         /// none.
         /// </summary>
-        private FunctionDefinition? FindNamedFunction(string name, List<Token.Token> names)
+        private FunctionDefinition? FindNamedFunction(string name, List<Token.Token> names, out bool exact)
         {
+            exact = true;
             var scope = _script.DefinitionContext.GetScope();
             if (_classDefinition != null)
             {
@@ -2397,6 +2404,7 @@ namespace WarScript.Bytecode
             var found = FindNamedIn(scope, name, names, ownOnly: false) ?? FindNamedInImports(name, names);
             if (_functionDepth == 0 && _classDefinition == null) return found;
 
+            exact = false;
             var candidate = found;
             var ambiguous = false;
             void Search(DefinitionScope s)
@@ -2414,7 +2422,7 @@ namespace WarScript.Bytecode
             }
             Search(scope);
             if (ambiguous)
-                throw new CompileError("Function '" + name + "' is ambiguous: functions of that name that this call may run take different parameters, so its arguments cannot be named",
+                throw new CompileError(AmbiguousCallMessage(name, method: false),
                     _source, _line, _column);
             return candidate;
         }
@@ -2424,7 +2432,9 @@ namespace WarScript.Bytecode
         /// <c>obj</c> is known only at run time, so every method of that
         /// name of a class of the module set or the host that the call could
         /// reach must take the same parameters, else the arguments cannot be
-        /// named (a compile error). Null when there is none.
+        /// named (a compile error). The classes of files not compiled yet are
+        /// checked by <see cref="WarScriptLanguage.CheckNamedCall"/>. Null
+        /// when there is none.
         /// </summary>
         private FunctionDefinition? FindNamedMethod(string name, List<Token.Token> names)
         {
@@ -2440,7 +2450,7 @@ namespace WarScript.Bytecode
             foreach (var c in classes)
                 if (Reaches(c.GetDefinitionScope(), name, candidate.Details.Arguments.Count, out var method)
                     && !SameParameters(candidate, method!))
-                    throw new CompileError("Method '" + name + "' is ambiguous: methods of that name that this call may run take different parameters, so its arguments cannot be named",
+                    throw new CompileError(AmbiguousCallMessage(name, method: true),
                         _source, _line, _column);
             return candidate;
         }
@@ -2463,7 +2473,7 @@ namespace WarScript.Bytecode
                 // function of a nearer scope (a method `f(p, q)` hiding the
                 // file's `f(a, b = 0)` at 2 arguments, but not at 1).
                 if (!ownOnly && scope.GetFunction(name, exact!.Details.Arguments.Count) != exact)
-                    throw new CompileError("Function '" + name + "' is ambiguous: functions of that name that this call may run take different parameters, so its arguments cannot be named",
+                    throw new CompileError(AmbiguousCallMessage(name, method: false),
                         _source, _line, _column);
                 return exact;
             }
@@ -2502,8 +2512,12 @@ namespace WarScript.Bytecode
             return null;
         }
 
+        internal static string AmbiguousCallMessage(string name, bool method) =>
+            (method ? "Method '" : "Function '") + name + "' is ambiguous: " + (method ? "methods" : "functions")
+            + " of that name that this call may run take different parameters, so its arguments cannot be named";
+
         /// <summary>A function of that name defined in the scope itself that a call with that many arguments runs.</summary>
-        private static bool Reaches(DefinitionScope scope, string name, int argumentCount, out FunctionDefinition? function)
+        internal static bool Reaches(DefinitionScope scope, string name, int argumentCount, out FunctionDefinition? function)
         {
             foreach (var f in scope.Functions)
                 if (f.Details.Name == name && f.Details.MinArity <= argumentCount && argumentCount <= f.Details.Arguments.Count)
@@ -2515,7 +2529,7 @@ namespace WarScript.Bytecode
             return false;
         }
 
-        private static bool SameParameters(FunctionDefinition a, FunctionDefinition b)
+        internal static bool SameParameters(FunctionDefinition a, FunctionDefinition b)
         {
             if (ReferenceEquals(a, b)) return true;
             var pa = a.Details.Arguments;

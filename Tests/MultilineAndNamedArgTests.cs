@@ -770,5 +770,151 @@ end";
             Assert.IsFalse(result.Success);
             StringAssert.StartsWith("Method 'move' is not defined", result.Diagnostics[0].Message);
         }
+
+        [Test]
+        public void NamedArguments_InAnImport_WithAShadowingMethodInItsImporter_AreACompileError()
+        {
+            // make() called from A.go runs A's mk(b, a): before, that got the
+            // values swapped.
+            var result = Compile(
+                "import \"lib\"\n" +
+                "class A()\n" +
+                "  fun mk(b, a)\n" +
+                "    return 1\n" +
+                "  end\n" +
+                "  fun go()\n" +
+                "    return make()\n" +
+                "  end\n" +
+                "end\n",
+                "fun mk(a, b)\n" +
+                "  return 0\n" +
+                "end\n" +
+                "fun make()\n" +
+                "  return mk(a: 1, b: 2)\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            Assert.AreEqual(1, result.Diagnostics.Count);
+            StringAssert.Contains("Function 'mk' is ambiguous", result.Diagnostics[0].Message);
+            Assert.AreEqual("lib", result.Diagnostics[0].ScriptName);
+            Assert.AreEqual(5, result.Diagnostics[0].Line);
+            Assert.AreEqual(10, result.Diagnostics[0].Column, "at the function's name");
+        }
+
+        [Test]
+        public void NamedArguments_InAFunction_WithAShadowingMethodInAnImport_AreACompileError()
+        {
+            // The import's class finds the importer's make() at run time.
+            var result = Compile(
+                "import \"lib\"\n" +
+                "fun mk(a, b)\n" +
+                "  return 0\n" +
+                "end\n" +
+                "fun make()\n" +
+                "  x = mk(a: 1, b: 2)\n" +
+                "  return x\n" +
+                "end\n",
+                "class A()\n" +
+                "  fun mk(b, a)\n" +
+                "    return 1\n" +
+                "  end\n" +
+                "  fun go()\n" +
+                "    return make()\n" +
+                "  end\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Function 'mk' is ambiguous", result.Diagnostics[0].Message);
+            Assert.AreEqual("main", result.Diagnostics[0].ScriptName);
+            Assert.AreEqual(6, result.Diagnostics[0].Line);
+        }
+
+        [Test]
+        public void NamedArguments_InAnImport_MatchedToAMethod_WithAFunctionInItsImporter_AreACompileError()
+        {
+            // Only A's method is known when the import is compiled, but
+            // make() called at the top level runs the importer's mk(a, b).
+            var result = Compile(
+                "import \"lib\"\n" +
+                "fun mk(a, b)\n" +
+                "  return 0\n" +
+                "end\n" +
+                "x = make()\n",
+                "class A()\n" +
+                "  fun mk(b, a)\n" +
+                "    return 1\n" +
+                "  end\n" +
+                "end\n" +
+                "fun make()\n" +
+                "  return mk(a: 1, b: 2)\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Function 'mk' is ambiguous", result.Diagnostics[0].Message);
+            Assert.AreEqual("lib", result.Diagnostics[0].ScriptName);
+        }
+
+        [Test]
+        public void NamedMethodArguments_InAnImport_WithAMethodOfOtherParametersInItsImporter_AreACompileError()
+        {
+            // "lib" imports the file defining P, so the call can be matched
+            // there; the importer's Q is only known later.
+            var script = new WarScriptLanguage("main",
+                "import \"lib\"\n" +
+                "class Q()\n" +
+                "  fun move(dy, dx)\n" +
+                "    return 1\n" +
+                "  end\n" +
+                "end\n" +
+                "x = use(new Q())\n",
+                path => path == "lib"
+                    ? "import \"p\"\nfun use(o)\n  return o.move(dx: 1, dy: 2)\nend\n"
+                    : "class P()\n  fun move(dx, dy)\n    return 0\n  end\nend\n",
+                (s, msg) => { });
+
+            var result = script.Compile();
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Method 'move' is ambiguous", result.Diagnostics[0].Message);
+            Assert.AreEqual("lib", result.Diagnostics[0].ScriptName);
+            Assert.AreEqual(3, result.Diagnostics[0].Line);
+        }
+
+        [Test]
+        public void NamedArguments_AcrossFiles_ThatCannotBeMismatched_AreAccepted()
+        {
+            // The importer's methods named mk take the same parameters or
+            // another number of arguments, and a method's own call finds its
+            // class's mk, whatever other classes declare.
+            var output = new System.Collections.Generic.List<string>();
+            var script = new WarScriptLanguage("main",
+                "import \"lib\"\n" +
+                "class A()\n" +
+                "  fun mk(a, b)\n" +
+                "    return \"A {a},{b}\"\n" +
+                "  end\n" +
+                "  fun go()\n" +
+                "    return make()\n" +
+                "  end\n" +
+                "end\n" +
+                "class B()\n" +
+                "  fun mk(x)\n" +
+                "    return x\n" +
+                "  end\n" +
+                "  fun one()\n" +
+                "    return mk(x: 3)\n" +
+                "  end\n" +
+                "end\n" +
+                "print make()\n" +
+                "print (new A()).go()\n" +
+                "print (new B()).one()\n",
+                path => "fun mk(a, b)\n  return \"lib {a},{b}\"\nend\nfun make()\n  return mk(b: 2, a: 1)\nend\n",
+                (s, msg) => output.Add(msg));
+
+            var result = script.Run();
+
+            Assert.IsTrue(result.IsOk, result.ToString());
+            Assert.AreEqual(new[] { "lib 1,2", "A 1,2", "3" }, output);
+        }
     }
 }

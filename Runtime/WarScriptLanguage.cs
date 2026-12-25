@@ -202,6 +202,12 @@ namespace WarScript
         // CheckNamedInstantiations; null otherwise.
         private List<(string Class, ClassDefinition? Matched, string? File, string? Source, int Line, int Column)>? _namedInstantiations;
 
+        // While Compile() runs: every call with named arguments that may run
+        // a function of another file than the one its names were matched to
+        // (Matched; Method: an `obj.m(a: 1)`), checked by CheckNamedCalls;
+        // null otherwise.
+        private List<(string Name, FunctionDefinition Matched, bool Method, string? File, string? Source, int Line, int Column)>? _namedCalls;
+
         // While Compile() runs: every `obj.x` / `obj.m(...)` the
         // compiler emitted (T3.8, PROP-29; Enum: the left operand's name when
         // it is a bare global read), and the members of every enum declared
@@ -701,6 +707,7 @@ namespace WarScript
             _compileWarnings = warnings;
             _instantiations = new List<(string, int, bool, string?, string?, int, int)>();
             _namedInstantiations = new List<(string, ClassDefinition?, string?, string?, int, int)>();
+            _namedCalls = new List<(string, FunctionDefinition, bool, string?, string?, int, int)>();
             _propertyUses = new List<(string, string?, string?, string?, int, int)>();
             _enumMembers = new Dictionary<string, HashSet<string>>(System.StringComparer.Ordinal);
             _globalReads = new List<(string, bool, string?, string?, int, int)>();
@@ -728,6 +735,7 @@ namespace WarScript
                 _cachedCompiled = Compiler.CompileScript(this, module.TopLevel, _definitionScope);
                 CheckInstantiations();
                 CheckNamedInstantiations();
+                CheckNamedCalls();
                 CheckProperties();
                 CheckGlobalReads();
                 CheckCalls();
@@ -804,6 +812,7 @@ namespace WarScript
                 _compileWarnings = null;
                 _instantiations = null;
                 _namedInstantiations = null;
+                _namedCalls = null;
                 _propertyUses = null;
                 _enumMembers = null;
                 _globalReads = null;
@@ -1124,6 +1133,50 @@ namespace WarScript
                         ? $"Class '{name}' is defined in a file compiled after this one: named arguments need a class known at compile time"
                         : Compiler.AmbiguousClassMessage(name);
                     ReportCompileError(new Exception.CompileError(message, file, line, column).LocateIn(file, source));
+                    break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Records a call <c><paramref name="name"/>(a: 1)</c>, or
+        /// <c>obj.<paramref name="name"/>(a: 1)</c>
+        /// (<paramref name="method"/>), whose names the compiler matched to
+        /// <paramref name="matched"/>, though another function of that name
+        /// may be the one run. Checked by <see cref="CheckNamedCalls"/> once
+        /// every file of the module set is compiled. Ignored outside
+        /// <see cref="Compile"/>.
+        /// </summary>
+        internal void CheckNamedCall(string name, FunctionDefinition matched, bool method, string? file, int line, int column) =>
+            _namedCalls?.Add((name, matched, method, file, ParsingSource, line, column));
+
+        /// <summary>
+        /// The compile errors for every recorded <c>f(a: 1)</c> and
+        /// <c>obj.m(a: 1)</c> that another file of the module set makes
+        /// ambiguous: a method of that name there, reached with the number of
+        /// arguments the call passes, takes other parameters than the
+        /// function its names were matched to. So does, for a call by name,
+        /// a top-level function: the names may have been matched to a method,
+        /// the file defining the function being compiled later. The host's
+        /// functions do not count: they were known when the names were
+        /// matched.
+        /// </summary>
+        private void CheckNamedCalls()
+        {
+            if (_namedCalls == null || _namedCalls.Count == 0) return;
+            var methods = new List<DefinitionScope>();
+            foreach (var c in ModuleSetClasses(host: false)) methods.Add(c.GetDefinitionScope());
+            var functions = new List<DefinitionScope>(methods) { _definitionScope };
+            if (_parsingImports != null) functions.AddRange(_parsingImports);
+
+            foreach (var (name, matched, method, file, source, line, column) in _namedCalls)
+            {
+                foreach (var scope in method ? methods : functions)
+                {
+                    if (!Compiler.Reaches(scope, name, matched.Details.Arguments.Count, out var other)
+                        || Compiler.SameParameters(matched, other!)) continue;
+                    ReportCompileError(new Exception.CompileError(Compiler.AmbiguousCallMessage(name, method), file, line, column)
+                        .LocateIn(file, source));
                     break;
                 }
             }
