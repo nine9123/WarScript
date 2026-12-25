@@ -62,9 +62,6 @@ These carry over from the v2 plan (section 0.1, R1 to R8):
 
 ### Hand-off prompt
 
-Commit this file to `Documentation~/IMPROVEMENTS.md` first. It is not on `main` yet, so an agent
-working from `main` can't read it.
-
 > Read `CLAUDE.md`, then implement task **&lt;ID&gt;** from `Documentation~/IMPROVEMENTS.md`, and only
 > that task. Follow its "Done when" list and the standing rules. If the task says an owner
 > decision is needed and no answer is recorded, stop and ask. Open one PR.

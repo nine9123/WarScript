@@ -2350,7 +2350,7 @@ namespace WarScript.Bytecode
             if (names == null) return call.ArgumentExpression;
 
             var exact = false;
-            var definition = method ? FindNamedMethod(call.Name, names) : FindNamedFunction(call.Name, names, out exact);
+            var definition = method ? FindNamedMethod(call, names) : FindNamedFunction(call, names, out exact);
             if (definition == null)
                 throw new CompileError((method ? "Method '" : "Function '") + call.Name
                     + "' is not defined: named arguments need a " + (method ? "method" : "function") + " known at compile time",
@@ -2383,47 +2383,48 @@ namespace WarScript.Bytecode
         /// methods and nested definitions first), one at the top level in
         /// the file's; either then in the imports resolved so far. A call in
         /// a function or lambda runs with its caller's definitions, so a
-        /// method of that name of any class of this file may be the one
+        /// method of that name of any class may be the one
         /// (<paramref name="exact"/> false): then every such method the call
         /// could reach, and the function the file's scope chain finds, must
         /// take the same parameters, else the arguments cannot be named (a
-        /// compile error). The other files are checked by
+        /// compile error). The files not compiled yet are checked by
         /// <see cref="WarScriptLanguage.CheckNamedCall"/>. Null when there is
         /// none.
         /// </summary>
-        private FunctionDefinition? FindNamedFunction(string name, List<Token.Token> names, out bool exact)
+        private FunctionDefinition? FindNamedFunction(FunctionExpression call, List<Token.Token> names, out bool exact)
         {
             exact = true;
-            var scope = _script.DefinitionContext.GetScope();
+            var file = _script.DefinitionContext.GetScope();
             if (_classDefinition != null)
             {
-                var own = FindNamedIn(_classDefinition.GetDefinitionScope(), name, names, ownOnly: false) ?? FindNamedInImports(name, names);
+                var own = FindNamed(call, names, WithImports(_classDefinition.GetDefinitionScope()), methods: false);
                 if (own != null) return own;
             }
 
-            var found = FindNamedIn(scope, name, names, ownOnly: false) ?? FindNamedInImports(name, names);
+            var scopes = WithImports(file);
+            var found = FindNamed(call, names, scopes, methods: false);
             if (_functionDepth == 0 && _classDefinition == null) return found;
 
             exact = false;
+            var methodScopes = new List<DefinitionScope>();
+            foreach (var c in _script.ModuleSetClasses(host: false, file: file))
+                methodScopes.Add(c.GetDefinitionScope());
+
             var candidate = found;
-            var ambiguous = false;
-            void Search(DefinitionScope s)
+            if (found == null || !HasParameters(found, names))
             {
-                foreach (var c in s.ClassDefinitions)
-                {
-                    var inner = c.GetDefinitionScope();
-                    if (candidate == null)
-                        candidate = FindNamedIn(inner, name, names, ownOnly: true);
-                    else if (Reaches(inner, name, candidate.Details.Arguments.Count, out var method)
-                             && !SameParameters(candidate, method!))
-                        ambiguous = true;
-                    Search(inner);
-                }
+                var method = FindNamed(call, names, methodScopes, methods: true);
+                if (method != null && (found == null || HasParameters(method, names))) candidate = method;
             }
-            Search(scope);
-            if (ambiguous)
-                throw new CompileError(AmbiguousCallMessage(name, method: false),
-                    _source, _line, _column);
+            if (candidate == null) return null;
+
+            var arity = candidate.Details.Arguments.Count;
+            var function = Lookup(scopes, call.Name, arity);
+            if (function != null && !SameParameters(candidate, function))
+                throw AmbiguousCall(call, method: false);
+            foreach (var s in methodScopes)
+                if (Reaches(s, call.Name, arity, out var other) && !SameParameters(candidate, other!))
+                    throw AmbiguousCall(call, method: false);
             return candidate;
         }
 
@@ -2436,81 +2437,102 @@ namespace WarScript.Bytecode
         /// checked by <see cref="WarScriptLanguage.CheckNamedCall"/>. Null
         /// when there is none.
         /// </summary>
-        private FunctionDefinition? FindNamedMethod(string name, List<Token.Token> names)
+        private FunctionDefinition? FindNamedMethod(FunctionExpression call, List<Token.Token> names)
         {
-            var classes = _script.ModuleSetClasses();
-            FunctionDefinition? candidate = null;
-            foreach (var c in classes)
-            {
-                candidate = FindNamedIn(c.GetDefinitionScope(), name, names, ownOnly: true);
-                if (candidate != null) break;
-            }
+            var scopes = new List<DefinitionScope>();
+            foreach (var c in _script.ModuleSetClasses(file: _script.DefinitionContext.GetScope()))
+                scopes.Add(c.GetDefinitionScope());
+
+            var candidate = FindNamed(call, names, scopes, methods: true);
             if (candidate == null) return null;
 
-            foreach (var c in classes)
-                if (Reaches(c.GetDefinitionScope(), name, candidate.Details.Arguments.Count, out var method)
+            foreach (var s in scopes)
+                if (Reaches(s, call.Name, candidate.Details.Arguments.Count, out var method)
                     && !SameParameters(candidate, method!))
-                    throw new CompileError(AmbiguousCallMessage(name, method: true),
-                        _source, _line, _column);
+                    throw AmbiguousCall(call, method: true);
             return candidate;
         }
 
         /// <summary>
-        /// The function of that name a named call finds in a scope (and its
-        /// parents, unless <paramref name="ownOnly"/>): the one taking as
-        /// many arguments as there are names; else, among those with more
-        /// parameters (the rest being null), the only one, or the only one
-        /// having every name as a parameter (more than one is a compile
-        /// error). The call then passes that function's whole parameter
-        /// list, so its arity finds the same function at run time.
+        /// The function of that name a named call means, among those the
+        /// scopes find: each scope with its parents, the first scope winning
+        /// as at run time; or, for <paramref name="methods"/>, the ones
+        /// defined in each scope itself, any of which may be the one run. It
+        /// is the one taking as many arguments as there are names, if it has
+        /// every name as a parameter; else the one with more parameters that
+        /// has them all (the rest being null). Several with different
+        /// parameters are a compile error. The call then passes that
+        /// function's whole parameter list, so that arity must find the same
+        /// function at run time. When none has every name, any of that name
+        /// taking enough arguments is returned, for the caller's error; null
+        /// when there is none.
         /// </summary>
-        private FunctionDefinition? FindNamedIn(DefinitionScope scope, string name, List<Token.Token> names, bool ownOnly)
+        private FunctionDefinition? FindNamed(FunctionExpression call, List<Token.Token> names, List<DefinitionScope> scopes, bool methods)
         {
-            if (ownOnly ? Reaches(scope, name, names.Count, out var exact) : (exact = scope.GetFunction(name, names.Count)) != null)
+            var name = call.Name;
+            FunctionDefinition? found = null, other = null;
+
+            void Consider(FunctionDefinition f)
             {
-                // The call passes the function's whole parameter list, so
-                // that arity must find the same function at run time: not a
-                // function of a nearer scope (a method `f(p, q)` hiding the
-                // file's `f(a, b = 0)` at 2 arguments, but not at 1).
-                if (!ownOnly && scope.GetFunction(name, exact!.Details.Arguments.Count) != exact)
-                    throw new CompileError(AmbiguousCallMessage(name, method: false),
-                        _source, _line, _column);
-                return exact;
+                if (!HasParameters(f, names)) other ??= f;
+                else if (found == null) found = f;
+                else if (!SameParameters(found, f)) throw AmbiguousCall(call, methods);
             }
 
-            var wider = new List<FunctionDefinition>();
-            for (var s = scope; s != null; s = ownOnly ? null : s.Parent)
-                foreach (var f in s.Functions)
-                    if (f.Details.Name == name && f.Details.Arguments.Count > names.Count && !wider.Contains(f)
-                        && (ownOnly || scope.GetFunction(name, f.Details.Arguments.Count) == f))
-                        wider.Add(f);
-            if (wider.Count <= 1) return wider.Count == 1 ? wider[0] : null;
-
-            FunctionDefinition? only = null;
-            foreach (var f in wider)
+            if (methods)
             {
-                var all = true;
-                foreach (var n in names)
-                    if (!f.Details.Arguments.Contains(n.Value)) { all = false; break; }
-                if (!all) continue;
-                if (only != null)
-                    throw new CompileError("Function '" + name + "' is ambiguous: several functions of that name have these parameters, so its arguments cannot be named",
-                        _source, _line, _column);
-                only = f;
+                foreach (var s in scopes)
+                    if (Reaches(s, name, names.Count, out var f)) Consider(f!);
             }
-            return only ?? wider[0];
+            else if (Lookup(scopes, name, names.Count) is { } f)
+            {
+                Consider(f);
+                // Not a function of a nearer scope at the whole arity (a
+                // method `f(p, q)` hiding the file's `f(a, b = 0)` at 2
+                // arguments, but not at 1).
+                if (found != null && Lookup(scopes, name, found.Details.Arguments.Count) != found)
+                    throw AmbiguousCall(call, method: false);
+            }
+            if (found != null) return found;
+
+            foreach (var scope in scopes)
+                for (var s = scope; s != null; s = methods ? null : s.Parent)
+                    foreach (var f in s.Functions)
+                        if (f.Details.Name == name && f.Details.Arguments.Count > names.Count
+                            && (methods || Lookup(scopes, name, f.Details.Arguments.Count) == f))
+                            Consider(f);
+            return found ?? other;
         }
 
-        private FunctionDefinition? FindNamedInImports(string name, List<Token.Token> names)
+        /// <summary>The scope, then the imports resolved so far, latest first: where the VM finds a function.</summary>
+        private List<DefinitionScope> WithImports(DefinitionScope scope)
         {
+            var scopes = new List<DefinitionScope> { scope };
             var imports = _script.ImportedScopes;
-            for (int i = imports.Count - 1; i >= 0; i--)
+            for (int i = imports.Count - 1; i >= 0; i--) scopes.Add(imports[i]);
+            return scopes;
+        }
+
+        /// <summary>The function a call with that many arguments runs: the first one a scope (or a parent of it) finds.</summary>
+        private static FunctionDefinition? Lookup(List<DefinitionScope> scopes, string name, int argumentCount)
+        {
+            foreach (var s in scopes)
             {
-                var found = FindNamedIn(imports[i], name, names, ownOnly: false);
+                var found = s.GetFunction(name, argumentCount);
                 if (found != null) return found;
             }
             return null;
         }
+
+        private static bool HasParameters(FunctionDefinition function, List<Token.Token> names)
+        {
+            foreach (var n in names)
+                if (!function.Details.Arguments.Contains(n.Value)) return false;
+            return true;
+        }
+
+        private CompileError AmbiguousCall(FunctionExpression call, bool method) =>
+            new CompileError(AmbiguousCallMessage(call.Name, method), _source, CallLine(call), CallColumn(call));
 
         internal static string AmbiguousCallMessage(string name, bool method) =>
             (method ? "Method '" : "Function '") + name + "' is ambiguous: " + (method ? "methods" : "functions")

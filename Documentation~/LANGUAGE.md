@@ -228,7 +228,9 @@ arguments are evaluated in parameter order. Naming a parameter twice, or one the
 function does not have, is a compile error. The function may be defined below
 the call, but must be known at compile time: the one the call will run (in a
 method or class body the one that class's scope finds, at the top level the
-file's). In a function or lambda (which run with their caller's definitions)
+file's). Of several functions of that name with different numbers of parameters,
+it is the one taking as many arguments as are named, if it has all those names,
+else the only one with more parameters that has them. In a function or lambda (which run with their caller's definitions)
 every function or method of that name the call may run must take the same
 parameters, and so must every method of that name for `obj.m(...)`, in every
 file of the script and its imports; naming the arguments of a function value (a

@@ -1188,9 +1188,14 @@ namespace WarScript
         /// set, the classes nested in them, and the classes of the host's
         /// definition scopes (unless <paramref name="host"/> is false). A
         /// class defined inside a function or a block is never found by
-        /// <c>new</c> at runtime, so it is not one.
+        /// <c>new</c> at runtime, so it is not one. While a file is being
+        /// compiled, <paramref name="file"/> is its definitions: an import
+        /// joins the imports resolved only once it is compiled. The search
+        /// then starts there instead of at the script's own definitions,
+        /// which are its parents' (or, in <see cref="LoadBytecode"/>, those
+        /// about to be replaced).
         /// </summary>
-        internal List<ClassDefinition> ModuleSetClasses(bool host = true)
+        internal List<ClassDefinition> ModuleSetClasses(bool host = true, DefinitionScope? file = null)
         {
             var classes = new List<ClassDefinition>();
             void Add(DefinitionScope scope)
@@ -1201,11 +1206,12 @@ namespace WarScript
                     Add(c.GetDefinitionScope());
                 }
             }
-            Add(_definitionScope);
+            file ??= _definitionScope;
+            Add(file);
             if (_parsingImports != null)
                 foreach (var imported in _parsingImports) Add(imported);
             if (host)
-                for (var scope = _definitionScope.Parent; scope != null; scope = scope.Parent) Add(scope);
+                for (var scope = file.Parent; scope != null; scope = scope.Parent) Add(scope);
             return classes;
         }
 
