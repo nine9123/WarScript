@@ -9,7 +9,7 @@ namespace Tests
     ///
     /// Multiline calls: arguments inside [ ] can span multiple lines.
     /// Named args:      arguments can be supplied as  name: value  pairs in any order,
-    ///                  desugared at parse time to the positional order declared in fun[].
+    ///                  matched by the compiler to the parameter order of the called function.
     /// </summary>
     [TestFixture]
     public class MultilineAndNamedArgTests
@@ -593,6 +593,182 @@ end
 c = new C(b: 2, a: 1)
 print c.a + "","" + c.b";
             Assert.AreEqual(new[] { "1,2" }, Run(src));
+        }
+    
+        // ─────────────────────────────────────────────────────────────
+        // Named call arguments, matched by the compiler
+        // (goldens: language/named_arguments_below.ws, named_argument_unknown_below.ws)
+        // ─────────────────────────────────────────────────────────────
+
+        [Test]
+        public void NamedArguments_ToAFunctionDefinedBelow_AreMatchedByName()
+        {
+            var src = @"
+print sub(b: 1, a: 10)
+fun sub(a, b)
+  return a - b
+end";
+            Assert.AreEqual(new[] { "9" }, Run(src));
+        }
+
+        [Test]
+        public void NamedArguments_UnknownName_IsACompileError_AtTheName()
+        {
+            var result = Compile(
+                "x = sub(a: 1, c: 2)\n" +
+                "fun sub(a, b)\n" +
+                "  return a - b\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            Assert.AreEqual("Function 'sub' has no parameter 'c'", result.Diagnostics[0].Message);
+            Assert.AreEqual(1, result.Diagnostics[0].Line);
+            Assert.AreEqual(15, result.Diagnostics[0].Column, "at the argument's name");
+        }
+
+        [Test]
+        public void NamedArguments_ToAnUndefinedFunction_AreACompileError()
+        {
+            var result = Compile("x = nope(a: 1)\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.StartsWith("Function 'nope' is not defined", result.Diagnostics[0].Message);
+            Assert.AreEqual(1, result.Diagnostics[0].Line);
+            Assert.AreEqual(5, result.Diagnostics[0].Column, "at the function's name");
+        }
+
+        [Test]
+        public void NamedArguments_ToAFunctionValue_AreACompileError()
+        {
+            // A lambda in a variable has no parameter names at compile time:
+            // before, the arguments were passed in the order written.
+            var result = Compile(
+                "g = fun(a, b) return a - b end\n" +
+                "x = g(b: 1, a: 10)\n");
+            Assert.IsFalse(result.Success);
+            StringAssert.StartsWith("Function 'g' is not defined", result.Diagnostics[0].Message);
+
+            result = Compile(
+                "fun apply(f)\n" +
+                "  return f(b: 1, a: 10)\n" +
+                "end\n");
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("'f' is a local variable", result.Diagnostics[0].Message);
+        }
+
+        [Test]
+        public void NamedArguments_InAMethod_MatchTheMethodItsClassFinds()
+        {
+            // The VM finds the method mk(b, a) from the method's class, not
+            // the top-level mk(a, b).
+            var src = @"
+fun mk(a, b)
+  return ""top""
+end
+class A()
+  fun run()
+    return mk(a: 1, b: 2)
+  end
+  fun mk(b, a)
+    return ""{a},{b}""
+  end
+end
+print (new A()).run()";
+            Assert.AreEqual(new[] { "1,2" }, Run(src));
+        }
+
+        [Test]
+        public void NamedArguments_InAFunction_WithAShadowingMethod_AreACompileError()
+        {
+            // A function's call runs with its caller's definitions: called
+            // from a method of A it would run A's mk.
+            var result = Compile(
+                "fun mk(a, b)\n" +
+                "  return 0\n" +
+                "end\n" +
+                "class A()\n" +
+                "  fun mk(b, a)\n" +
+                "    return 1\n" +
+                "  end\n" +
+                "end\n" +
+                "fun make()\n" +
+                "  return mk(a: 1, b: 2)\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Function 'mk' is ambiguous", result.Diagnostics[0].Message);
+        }
+
+        [Test]
+        public void NamedArguments_InAMethod_WhenTheWholeParameterListFindsAnotherFunction_AreACompileError()
+        {
+            // f(a: 1) finds the top-level f(a, b = 0) at 1 argument, but the
+            // call passes both parameters, and at 2 arguments the method's
+            // class finds its own f(p, q): before, that ran with p = 1.
+            var result = Compile(
+                "fun f(a, b = 0)\n" +
+                "  return 0\n" +
+                "end\n" +
+                "class C()\n" +
+                "  fun f(p, q)\n" +
+                "    return 1\n" +
+                "  end\n" +
+                "  fun go()\n" +
+                "    return f(a: 1)\n" +
+                "  end\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Function 'f' is ambiguous", result.Diagnostics[0].Message);
+            Assert.AreEqual(9, result.Diagnostics[0].Line);
+        }
+
+        [Test]
+        public void NamedMethodArguments_AreMatchedByName_WithTheClassBelow()
+        {
+            var src = @"
+fun use(p)
+  return p.move(dy: 2, dx: 1)
+end
+print use(new P())
+class P()
+  fun move(dx, dy)
+    return ""{dx},{dy}""
+  end
+end";
+            Assert.AreEqual(new[] { "1,2" }, Run(src));
+        }
+
+        [Test]
+        public void NamedMethodArguments_WithMethodsOfOtherParameters_AreACompileError()
+        {
+            var result = Compile(
+                "class P()\n" +
+                "  fun move(dx, dy)\n" +
+                "  end\n" +
+                "end\n" +
+                "class Q()\n" +
+                "  fun move(dy, dx)\n" +
+                "  end\n" +
+                "end\n" +
+                "p = new P()\n" +
+                "p.move(dx: 1, dy: 2)\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Method 'move' is ambiguous", result.Diagnostics[0].Message);
+        }
+
+        [Test]
+        public void NamedMethodArguments_OfAnUnknownMethod_AreACompileError()
+        {
+            var result = Compile(
+                "class P()\n" +
+                "end\n" +
+                "p = new P()\n" +
+                "p.move(dx: 1)\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.StartsWith("Method 'move' is not defined", result.Diagnostics[0].Message);
         }
     }
 }

@@ -1099,13 +1099,14 @@ namespace WarScript.Bytecode
                 && ResolveLocal(tailCall.Name) == -1)
             {
                 int line = Line(stmt);
-                foreach (var arg in tailCall.ArgumentExpression)
+                var tailArguments = CallArguments(tailCall, method: false);
+                foreach (var arg in tailArguments)
                     CompileExpression(arg);
-                CheckCall(tailCall);
+                CheckCall(tailCall, tailArguments.Count);
                 var nameIdx = Chunk.AddConstant(WarValue.FromText(tailCall.Name));
                 Chunk.EmitOp(OpCode.TailCall, line);
                 Chunk.EmitU16(nameIdx, line);
-                EmitArgCount(tailCall.ArgumentExpression.Count, line);
+                EmitArgCount(tailArguments.Count, line);
                 return;
             }
 
@@ -2300,6 +2301,9 @@ namespace WarScript.Bytecode
             var localSlot = ResolveLocal(call.Name);
             if (localSlot != -1)
             {
+                if (call.ArgumentNames != null)
+                    throw new CompileError("'" + call.Name + "' is a local variable: the arguments of a function value cannot be named",
+                        _source, CallLine(call), CallColumn(call));
                 CheckRead(call.Name, localSlot, call.Line, call.Column);
                 // Push the function value, then arguments
                 Chunk.EmitOp(OpCode.GetLocal, _line);
@@ -2311,14 +2315,215 @@ namespace WarScript.Bytecode
             }
             else
             {
-                foreach (var arg in call.ArgumentExpression)
+                var arguments = CallArguments(call, method: false);
+                foreach (var arg in arguments)
                     CompileExpression(arg);
-                CheckCall(call);
+                CheckCall(call, arguments.Count);
                 var nameIdx = Chunk.AddConstant(WarValue.FromText(call.Name));
                 Chunk.EmitOp(OpCode.Call, _line);
                 Chunk.EmitU16(nameIdx, _line);
-                EmitArgCount(call.ArgumentExpression.Count, _line);
+                EmitArgCount(arguments.Count, _line);
             }
+        }
+
+        private int CallLine(FunctionExpression call) => call.Line > 0 && call.Line == _line ? call.Line : _line;
+
+        private int CallColumn(FunctionExpression call) => call.Line > 0 && call.Line == _line && call.Column > 0 ? call.Column : _column;
+
+        /// <summary>
+        /// The arguments of a call in parameter order. Positional arguments
+        /// are taken as written; named ones (<c>f(hp: 5, team: "Red")</c>)
+        /// are matched to the parameters of the function the call will run,
+        /// a parameter given no argument being null (so it takes its
+        /// default) — here, once the whole file is parsed, so the function
+        /// may be defined below the call (as for <c>new</c>:
+        /// <see cref="ConstructorArguments"/>). The arguments are evaluated
+        /// in parameter order. A name that is no parameter is a
+        /// <see cref="CompileError"/> at that name; so is a named call whose
+        /// function the compiler cannot find (an undefined name, or a
+        /// function value: a lambda in a variable has no parameter names at
+        /// compile time).
+        /// </summary>
+        private List<IExpression> CallArguments(FunctionExpression call, bool method)
+        {
+            var names = call.ArgumentNames;
+            if (names == null) return call.ArgumentExpression;
+
+            var definition = method ? FindNamedMethod(call.Name, names) : FindNamedFunction(call.Name, names);
+            if (definition == null)
+                throw new CompileError((method ? "Method '" : "Function '") + call.Name
+                    + "' is not defined: named arguments need a " + (method ? "method" : "function") + " known at compile time",
+                    _source, CallLine(call), CallColumn(call));
+
+            var parameters = definition.Details.Arguments;
+            for (int i = 0; i < names.Count; i++)
+                if (!parameters.Contains(names[i].Value))
+                    throw new CompileError((method ? "Method '" : "Function '") + call.Name + "' has no parameter '" + names[i].Value + "'",
+                        _source, names[i].RowNumber > 0 ? names[i].RowNumber : _line, names[i].Column);
+
+            var arguments = new List<IExpression>(parameters.Count);
+            foreach (var parameter in parameters)
+            {
+                IExpression argument = _script.NullExpr;
+                for (int i = 0; i < names.Count; i++)
+                    if (names[i].Value == parameter) { argument = call.ArgumentExpression[i]; break; }
+                arguments.Add(argument);
+            }
+            return arguments;
+        }
+
+        /// <summary>
+        /// The function a named call by name runs, found as the VM will find
+        /// it (<c>Call</c> looks in the frame's definitions). A call in a
+        /// method or class body looks in that class's scope chain (its
+        /// methods and nested definitions first), one at the top level in
+        /// the file's; either then in the imports resolved so far. A call in
+        /// a function or lambda runs with its caller's definitions, so a
+        /// method of that name of any class of this file may be the one:
+        /// then every such method the call could reach, and the function the
+        /// file's scope chain finds, must take the same parameters, else the
+        /// arguments cannot be named (a compile error). Null when there is
+        /// none.
+        /// </summary>
+        private FunctionDefinition? FindNamedFunction(string name, List<Token.Token> names)
+        {
+            var scope = _script.DefinitionContext.GetScope();
+            if (_classDefinition != null)
+            {
+                var own = FindNamedIn(_classDefinition.GetDefinitionScope(), name, names, ownOnly: false) ?? FindNamedInImports(name, names);
+                if (own != null) return own;
+            }
+
+            var found = FindNamedIn(scope, name, names, ownOnly: false) ?? FindNamedInImports(name, names);
+            if (_functionDepth == 0 && _classDefinition == null) return found;
+
+            var candidate = found;
+            var ambiguous = false;
+            void Search(DefinitionScope s)
+            {
+                foreach (var c in s.ClassDefinitions)
+                {
+                    var inner = c.GetDefinitionScope();
+                    if (candidate == null)
+                        candidate = FindNamedIn(inner, name, names, ownOnly: true);
+                    else if (Reaches(inner, name, candidate.Details.Arguments.Count, out var method)
+                             && !SameParameters(candidate, method!))
+                        ambiguous = true;
+                    Search(inner);
+                }
+            }
+            Search(scope);
+            if (ambiguous)
+                throw new CompileError("Function '" + name + "' is ambiguous: functions of that name that this call may run take different parameters, so its arguments cannot be named",
+                    _source, _line, _column);
+            return candidate;
+        }
+
+        /// <summary>
+        /// The method a named <c>obj.m(...)</c> runs: the class of
+        /// <c>obj</c> is known only at run time, so every method of that
+        /// name of a class of the module set or the host that the call could
+        /// reach must take the same parameters, else the arguments cannot be
+        /// named (a compile error). Null when there is none.
+        /// </summary>
+        private FunctionDefinition? FindNamedMethod(string name, List<Token.Token> names)
+        {
+            var classes = _script.ModuleSetClasses();
+            FunctionDefinition? candidate = null;
+            foreach (var c in classes)
+            {
+                candidate = FindNamedIn(c.GetDefinitionScope(), name, names, ownOnly: true);
+                if (candidate != null) break;
+            }
+            if (candidate == null) return null;
+
+            foreach (var c in classes)
+                if (Reaches(c.GetDefinitionScope(), name, candidate.Details.Arguments.Count, out var method)
+                    && !SameParameters(candidate, method!))
+                    throw new CompileError("Method '" + name + "' is ambiguous: methods of that name that this call may run take different parameters, so its arguments cannot be named",
+                        _source, _line, _column);
+            return candidate;
+        }
+
+        /// <summary>
+        /// The function of that name a named call finds in a scope (and its
+        /// parents, unless <paramref name="ownOnly"/>): the one taking as
+        /// many arguments as there are names; else, among those with more
+        /// parameters (the rest being null), the only one, or the only one
+        /// having every name as a parameter (more than one is a compile
+        /// error). The call then passes that function's whole parameter
+        /// list, so its arity finds the same function at run time.
+        /// </summary>
+        private FunctionDefinition? FindNamedIn(DefinitionScope scope, string name, List<Token.Token> names, bool ownOnly)
+        {
+            if (ownOnly ? Reaches(scope, name, names.Count, out var exact) : (exact = scope.GetFunction(name, names.Count)) != null)
+            {
+                // The call passes the function's whole parameter list, so
+                // that arity must find the same function at run time: not a
+                // function of a nearer scope (a method `f(p, q)` hiding the
+                // file's `f(a, b = 0)` at 2 arguments, but not at 1).
+                if (!ownOnly && scope.GetFunction(name, exact!.Details.Arguments.Count) != exact)
+                    throw new CompileError("Function '" + name + "' is ambiguous: functions of that name that this call may run take different parameters, so its arguments cannot be named",
+                        _source, _line, _column);
+                return exact;
+            }
+
+            var wider = new List<FunctionDefinition>();
+            for (var s = scope; s != null; s = ownOnly ? null : s.Parent)
+                foreach (var f in s.Functions)
+                    if (f.Details.Name == name && f.Details.Arguments.Count > names.Count && !wider.Contains(f)
+                        && (ownOnly || scope.GetFunction(name, f.Details.Arguments.Count) == f))
+                        wider.Add(f);
+            if (wider.Count <= 1) return wider.Count == 1 ? wider[0] : null;
+
+            FunctionDefinition? only = null;
+            foreach (var f in wider)
+            {
+                var all = true;
+                foreach (var n in names)
+                    if (!f.Details.Arguments.Contains(n.Value)) { all = false; break; }
+                if (!all) continue;
+                if (only != null)
+                    throw new CompileError("Function '" + name + "' is ambiguous: several functions of that name have these parameters, so its arguments cannot be named",
+                        _source, _line, _column);
+                only = f;
+            }
+            return only ?? wider[0];
+        }
+
+        private FunctionDefinition? FindNamedInImports(string name, List<Token.Token> names)
+        {
+            var imports = _script.ImportedScopes;
+            for (int i = imports.Count - 1; i >= 0; i--)
+            {
+                var found = FindNamedIn(imports[i], name, names, ownOnly: false);
+                if (found != null) return found;
+            }
+            return null;
+        }
+
+        /// <summary>A function of that name defined in the scope itself that a call with that many arguments runs.</summary>
+        private static bool Reaches(DefinitionScope scope, string name, int argumentCount, out FunctionDefinition? function)
+        {
+            foreach (var f in scope.Functions)
+                if (f.Details.Name == name && f.Details.MinArity <= argumentCount && argumentCount <= f.Details.Arguments.Count)
+                {
+                    function = f;
+                    return true;
+                }
+            function = null;
+            return false;
+        }
+
+        private static bool SameParameters(FunctionDefinition a, FunctionDefinition b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            var pa = a.Details.Arguments;
+            var pb = b.Details.Arguments;
+            if (pa.Count != pb.Count) return false;
+            for (int i = 0; i < pa.Count; i++)
+                if (pa[i] != pb[i]) return false;
+            return true;
         }
 
         /// <summary>
@@ -2330,11 +2535,11 @@ namespace WarScript.Bytecode
         /// first, so a call naming a field of the class (or any call, when
         /// its fields are unknown) is not recorded.
         /// </summary>
-        private void CheckCall(FunctionExpression call)
+        private void CheckCall(FunctionExpression call, int argumentCount)
         {
             if (_classBody && (_classFields == null || _classFields.Contains(call.Name))) return;
             var onThisLine = call.Line > 0 && call.Line == _line;
-            _script.CheckCall(call.Name, call.ArgumentExpression.Count, _classBody, _source,
+            _script.CheckCall(call.Name, argumentCount, _classBody, _source,
                 onThisLine ? call.Line : _line, onThisLine ? call.Column : _column);
         }
 
@@ -2549,12 +2754,13 @@ namespace WarScript.Bytecode
                 // Method call: obj.method(args)
                 CheckInstanceOperand(cp.Left, "Cannot call method '" + funcExpr.Name + "' on non-class value");
                 CheckProperty(cp.Left, funcExpr.Name, funcExpr.Line, funcExpr.Column);
-                foreach (var arg in funcExpr.ArgumentExpression)
+                var arguments = CallArguments(funcExpr, method: true);
+                foreach (var arg in arguments)
                     CompileExpression(arg);
                 var nameIdx = Chunk.AddConstant(WarValue.FromText(funcExpr.Name));
                 Chunk.EmitOp(OpCode.CallMethod, _line);
                 Chunk.EmitU16(nameIdx, _line);
-                EmitArgCount(funcExpr.ArgumentExpression.Count, _line);
+                EmitArgCount(arguments.Count, _line);
             }
             else if (cp.Right is ArrayValueOperator arrayOp && arrayOp.Left is VariableExpression arrayVar)
             {

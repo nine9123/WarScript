@@ -100,7 +100,7 @@ namespace WarScript
         /// While <see cref="Compile"/> parses a file: the definitions of every
         /// import resolved so far, latest last, where a named-argument call
         /// looks its function up when the scope chain has none of that name
-        /// (<see cref="FindImportedFunction"/>). Null otherwise.
+        /// (<see cref="ImportedScopes"/>, <c>Compiler.CallArguments</c>). Null otherwise.
         /// </summary>
         private List<DefinitionScope>? _parsingImports;
 
@@ -989,22 +989,6 @@ namespace WarScript
         }
 
         /// <summary>
-        /// For a named-argument call the scope chain does not resolve while
-        /// <see cref="Compile"/> parses: the function of that name and arity
-        /// in the import resolved last that has one, or null.
-        /// </summary>
-        internal Context.Definition.FunctionDefinition? FindImportedFunction(string name, int argumentCount)
-        {
-            if (_parsingImports == null) return null;
-            for (int i = _parsingImports.Count - 1; i >= 0; i--)
-            {
-                var found = _parsingImports[i].GetFunction(name, argumentCount);
-                if (found != null) return found;
-            }
-            return null;
-        }
-
-        /// <summary>
         /// For a base class the scope chain does not resolve while
         /// <see cref="Compile"/> compiles (T3.7): the class of that name in
         /// the imports resolved so far, or null. A class is defined once in
@@ -1021,7 +1005,7 @@ namespace WarScript
             return null;
         }
 
-        /// <summary>The definitions of the imports resolved so far, while a module set is compiled; else none.</summary>
+        /// <summary>The definitions of the imports resolved so far, latest last, while a module set is compiled; else none.</summary>
         internal IReadOnlyList<DefinitionScope> ImportedScopes =>
             _parsingImports ?? (IReadOnlyList<DefinitionScope>)System.Array.Empty<DefinitionScope>();
 
@@ -1153,7 +1137,7 @@ namespace WarScript
         /// class defined inside a function or a block is never found by
         /// <c>new</c> at runtime, so it is not one.
         /// </summary>
-        private List<ClassDefinition> ModuleSetClasses(bool host = true)
+        internal List<ClassDefinition> ModuleSetClasses(bool host = true)
         {
             var classes = new List<ClassDefinition>();
             void Add(DefinitionScope scope)

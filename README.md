@@ -499,13 +499,16 @@ create_unit(team: "Red", name: "Soldier", hp: 100)   # → Soldier (100 HP) on t
 
 A parameter given no argument is `null` (so it takes its default). Naming a parameter twice is a
 compile error, and so is a name that is not a parameter of the function. Named arguments are matched
-when the call is parsed, so define the function above the call (or in an import): a call to a
-function defined further down passes them in the order written.
+by the compiler once the whole file is parsed, so the function may be defined below the call. The
+function must be known at compile time: naming the arguments of a function value (a lambda in a
+variable) is a compile error, and so is a call that could run functions of that name taking
+different parameters (`obj.move(dx: 1)` when two classes declare `move` differently, or a call in a
+function when a class has a method of that name).
 
 Constructors take named arguments too: `new Unit(hp: 100, name: "Soldier")`. They follow the same
-rules (an omitted parameter is `null`; an unknown or repeated name is a compile error), but are
-matched by the compiler once the whole file is parsed, so the class may be defined below the `new`
-(but not in a file that imports this one: that is a compile error).
+rules (an omitted parameter is `null`; an unknown or repeated name is a compile error), and the
+class may be defined below the `new` (but not in a file that imports this one: that is a compile
+error).
 
 #### Multi-line calls
 

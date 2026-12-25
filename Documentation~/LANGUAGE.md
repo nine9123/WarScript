@@ -223,9 +223,16 @@ function with defaults can be called with any number of arguments from its
 required ones to all of them.
 
 **Named arguments.** `f(team: "Red", hp: 100)` passes arguments by parameter
-name. Naming a parameter twice, or one the function does not have, is a compile
-error when the function is known at compile time. Constructors take named
-arguments too (section 7).
+name: a parameter given no argument is null (so it takes its default), and the
+arguments are evaluated in parameter order. Naming a parameter twice, or one the
+function does not have, is a compile error. The function may be defined below
+the call, but must be known at compile time: the one the call will run (in a
+method or class body the one that class's scope finds, at the top level the
+file's). In a function or lambda (which run with their caller's definitions)
+every function or method of that name the call may run must take the same
+parameters, and so must every method of that name for `obj.m(...)`; naming the
+arguments of a function value (a lambda in a variable) is a compile error.
+Constructors take named arguments too (section 7).
 
 **Lambdas.** `fun(x) return x * 2 end` in expression position is a function
 value. A lambda sees its own parameters and locals and the globals; reading a
