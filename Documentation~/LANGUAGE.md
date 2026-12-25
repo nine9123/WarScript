@@ -230,8 +230,9 @@ the call, but must be known at compile time: the one the call will run (in a
 method or class body the one that class's scope finds, at the top level the
 file's). In a function or lambda (which run with their caller's definitions)
 every function or method of that name the call may run must take the same
-parameters, and so must every method of that name for `obj.m(...)`; naming the
-arguments of a function value (a lambda in a variable) is a compile error.
+parameters, and so must every method of that name for `obj.m(...)`, in every
+file of the script and its imports; naming the arguments of a function value (a
+lambda in a variable) is a compile error.
 Constructors take named arguments too (section 7).
 
 **Lambdas.** `fun(x) return x * 2 end` in expression position is a function
@@ -341,9 +342,12 @@ compile error. The class may be defined below the `new`. The names are matched
 against the class the `new` will create: in a method or class body the one that
 class's scope finds (its nested classes first), at the top level the file's.
 In a function or lambda (which create what their caller's scope finds) and for
-`obj.new C(...)`, every class `C` that may be meant (the file's, and those
-nested in its classes) must take the same parameters, and at least one must be
-known at compile time; otherwise naming the arguments is a compile error.
+`obj.new C(...)`, every class `C` that may be meant (the one the file finds, and
+those nested in the classes of any file of the module set) must take the same
+parameters, and at least one must be known when the file is compiled; otherwise
+naming the arguments is a compile error. So is naming them in an import for a
+class only its importer (or a later import) defines: the import is compiled
+first.
 
 **The class body** runs as the constructor. In it, a bare name reads a field of
 the instance and falls back to a global; a bare assignment declares (and

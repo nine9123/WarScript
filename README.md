@@ -503,11 +503,13 @@ by the compiler once the whole file is parsed, so the function may be defined be
 function must be known at compile time: naming the arguments of a function value (a lambda in a
 variable) is a compile error, and so is a call that could run functions of that name taking
 different parameters (`obj.move(dx: 1)` when two classes declare `move` differently, or a call in a
-function when a class has a method of that name).
+function when a class has a method of that name), whichever file of the script and its imports
+defines them.
 
 Constructors take named arguments too: `new Unit(hp: 100, name: "Soldier")`. They follow the same
 rules (an omitted parameter is `null`; an unknown or repeated name is a compile error), and the
-class may be defined below the `new`.
+class may be defined below the `new` (but not in a file that imports this one: that is a compile
+error).
 
 #### Multi-line calls
 

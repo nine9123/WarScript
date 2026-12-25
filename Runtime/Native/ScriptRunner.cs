@@ -27,10 +27,16 @@ namespace WarScript.Native
             return runner;
         }
 
-        protected void Initialize()
+        /// <summary>
+        /// Registers the natives and runs the top-level code; returns what
+        /// <see cref="WarScriptLanguage.Run"/> did. <see cref="Create"/>
+        /// returns the runner instead: after it, a failure is
+        /// <see cref="WarScriptLanguage.Fault"/> of <see cref="Script"/>.
+        /// </summary>
+        protected ScriptResult Initialize()
         {
             SetupGlobalScope(Script.GlobalDefinitionScope);
-            Script.Run();
+            return Script.Run();
         }
 
         protected virtual string? ImportScript(string scriptPath)
@@ -60,16 +66,27 @@ namespace WarScript.Native
         {
         }
 
-        public void CallDynamic(string functionName, params WarValue[] arguments)
+        /// <summary>
+        /// Calls the function of this name taking this many arguments and
+        /// returns its result. A function that is not defined is an optional
+        /// callback the script left out: nothing runs and the result is Ok
+        /// with a null value (<see cref="HasFunction"/> tells the two apart).
+        /// A halted script answers Halted whatever the name, as every entry
+        /// does: one that did not compile has no functions to find.
+        /// A native is called directly, so an exception it throws reaches the
+        /// caller.
+        /// </summary>
+        public ScriptResult CallDynamic(string functionName, params WarValue[] arguments)
         {
+            if (Script.IsHalted) return Script.HaltedResult();
+
             var function = Script.GetFunction(functionName, arguments.Length);
-            if (function != null)
-            {
-                if (function.Definition is NativeFunctionDefinition nativeFunction)
-                    nativeFunction.NativeBody(new List<WarValue>(arguments));
-                else
-                    Script.Call(function, arguments);
-            }
+            if (function == null) return ScriptResult.Ok(WarValue.Null);
+
+            if (function.Definition is NativeFunctionDefinition nativeFunction)
+                return ScriptResult.Ok(nativeFunction.NativeBody(new List<WarValue>(arguments)));
+
+            return Script.Call(function, arguments);
         }
 
         public bool HasFunction(string functionName, int args)

@@ -2024,7 +2024,7 @@ namespace WarScript.Bytecode
                     if (nci.Right is ClassExpression nestedCe)
                     {
                         CheckInstanceOperand(nci.Left, "Cannot instantiate nested class on non-class value");
-                        var nestedArguments = ConstructorArguments(nestedCe, nested: true);
+                        var nestedArguments = ConstructorArguments(nestedCe, nested: true, out _);
                         CheckInstantiation(nestedCe, nestedArguments.Count, nested: true);
                         foreach (var arg in nestedArguments)
                             CompileExpression(arg);
@@ -2349,7 +2349,8 @@ namespace WarScript.Bytecode
             var names = call.ArgumentNames;
             if (names == null) return call.ArgumentExpression;
 
-            var definition = method ? FindNamedMethod(call.Name, names) : FindNamedFunction(call.Name, names);
+            var exact = false;
+            var definition = method ? FindNamedMethod(call.Name, names) : FindNamedFunction(call.Name, names, out exact);
             if (definition == null)
                 throw new CompileError((method ? "Method '" : "Function '") + call.Name
                     + "' is not defined: named arguments need a " + (method ? "method" : "function") + " known at compile time",
@@ -2360,6 +2361,9 @@ namespace WarScript.Bytecode
                 if (!parameters.Contains(names[i].Value))
                     throw new CompileError((method ? "Method '" : "Function '") + call.Name + "' has no parameter '" + names[i].Value + "'",
                         _source, names[i].RowNumber > 0 ? names[i].RowNumber : _line, names[i].Column);
+
+            if (!exact)
+                _script.CheckNamedCall(call.Name, definition, method, _source, CallLine(call), CallColumn(call));
 
             var arguments = new List<IExpression>(parameters.Count);
             foreach (var parameter in parameters)
@@ -2379,14 +2383,17 @@ namespace WarScript.Bytecode
         /// methods and nested definitions first), one at the top level in
         /// the file's; either then in the imports resolved so far. A call in
         /// a function or lambda runs with its caller's definitions, so a
-        /// method of that name of any class of this file may be the one:
-        /// then every such method the call could reach, and the function the
-        /// file's scope chain finds, must take the same parameters, else the
-        /// arguments cannot be named (a compile error). Null when there is
+        /// method of that name of any class of this file may be the one
+        /// (<paramref name="exact"/> false): then every such method the call
+        /// could reach, and the function the file's scope chain finds, must
+        /// take the same parameters, else the arguments cannot be named (a
+        /// compile error). The other files are checked by
+        /// <see cref="WarScriptLanguage.CheckNamedCall"/>. Null when there is
         /// none.
         /// </summary>
-        private FunctionDefinition? FindNamedFunction(string name, List<Token.Token> names)
+        private FunctionDefinition? FindNamedFunction(string name, List<Token.Token> names, out bool exact)
         {
+            exact = true;
             var scope = _script.DefinitionContext.GetScope();
             if (_classDefinition != null)
             {
@@ -2397,6 +2404,7 @@ namespace WarScript.Bytecode
             var found = FindNamedIn(scope, name, names, ownOnly: false) ?? FindNamedInImports(name, names);
             if (_functionDepth == 0 && _classDefinition == null) return found;
 
+            exact = false;
             var candidate = found;
             var ambiguous = false;
             void Search(DefinitionScope s)
@@ -2414,7 +2422,7 @@ namespace WarScript.Bytecode
             }
             Search(scope);
             if (ambiguous)
-                throw new CompileError("Function '" + name + "' is ambiguous: functions of that name that this call may run take different parameters, so its arguments cannot be named",
+                throw new CompileError(AmbiguousCallMessage(name, method: false),
                     _source, _line, _column);
             return candidate;
         }
@@ -2424,7 +2432,9 @@ namespace WarScript.Bytecode
         /// <c>obj</c> is known only at run time, so every method of that
         /// name of a class of the module set or the host that the call could
         /// reach must take the same parameters, else the arguments cannot be
-        /// named (a compile error). Null when there is none.
+        /// named (a compile error). The classes of files not compiled yet are
+        /// checked by <see cref="WarScriptLanguage.CheckNamedCall"/>. Null
+        /// when there is none.
         /// </summary>
         private FunctionDefinition? FindNamedMethod(string name, List<Token.Token> names)
         {
@@ -2440,7 +2450,7 @@ namespace WarScript.Bytecode
             foreach (var c in classes)
                 if (Reaches(c.GetDefinitionScope(), name, candidate.Details.Arguments.Count, out var method)
                     && !SameParameters(candidate, method!))
-                    throw new CompileError("Method '" + name + "' is ambiguous: methods of that name that this call may run take different parameters, so its arguments cannot be named",
+                    throw new CompileError(AmbiguousCallMessage(name, method: true),
                         _source, _line, _column);
             return candidate;
         }
@@ -2463,7 +2473,7 @@ namespace WarScript.Bytecode
                 // function of a nearer scope (a method `f(p, q)` hiding the
                 // file's `f(a, b = 0)` at 2 arguments, but not at 1).
                 if (!ownOnly && scope.GetFunction(name, exact!.Details.Arguments.Count) != exact)
-                    throw new CompileError("Function '" + name + "' is ambiguous: functions of that name that this call may run take different parameters, so its arguments cannot be named",
+                    throw new CompileError(AmbiguousCallMessage(name, method: false),
                         _source, _line, _column);
                 return exact;
             }
@@ -2493,8 +2503,7 @@ namespace WarScript.Bytecode
 
         private FunctionDefinition? FindNamedInImports(string name, List<Token.Token> names)
         {
-            var imports = _script.ImportScopes;
-            if (imports == null) return null;
+            var imports = _script.ImportedScopes;
             for (int i = imports.Count - 1; i >= 0; i--)
             {
                 var found = FindNamedIn(imports[i], name, names, ownOnly: false);
@@ -2503,8 +2512,12 @@ namespace WarScript.Bytecode
             return null;
         }
 
+        internal static string AmbiguousCallMessage(string name, bool method) =>
+            (method ? "Method '" : "Function '") + name + "' is ambiguous: " + (method ? "methods" : "functions")
+            + " of that name that this call may run take different parameters, so its arguments cannot be named";
+
         /// <summary>A function of that name defined in the scope itself that a call with that many arguments runs.</summary>
-        private static bool Reaches(DefinitionScope scope, string name, int argumentCount, out FunctionDefinition? function)
+        internal static bool Reaches(DefinitionScope scope, string name, int argumentCount, out FunctionDefinition? function)
         {
             foreach (var f in scope.Functions)
                 if (f.Details.Name == name && f.Details.MinArity <= argumentCount && argumentCount <= f.Details.Arguments.Count)
@@ -2516,7 +2529,7 @@ namespace WarScript.Bytecode
             return false;
         }
 
-        private static bool SameParameters(FunctionDefinition a, FunctionDefinition b)
+        internal static bool SameParameters(FunctionDefinition a, FunctionDefinition b)
         {
             if (ReferenceEquals(a, b)) return true;
             var pa = a.Details.Arguments;
@@ -2547,8 +2560,10 @@ namespace WarScript.Bytecode
         // ── Class instantiation: new ClassName(args) ──
         private void CompileClassInstantiation(ClassExpression ce)
         {
-            var arguments = ConstructorArguments(ce, nested: false);
-            CheckInstantiation(ce, arguments.Count, nested: false);
+            var arguments = ConstructorArguments(ce, nested: false, out var matched);
+            // Unmatched names: the class only has to exist (-1) for the
+            // named-argument check to report the call.
+            CheckInstantiation(ce, matched ? arguments.Count : -1, nested: false);
             foreach (var arg in arguments)
                 CompileExpression(arg);
 
@@ -2569,17 +2584,26 @@ namespace WarScript.Bytecode
         /// <see cref="CompileError"/> at that name; so is a named <c>new</c>
         /// of a class the compiler cannot find (a nested <c>obj.new C</c>
         /// whose class is resolved only at run time). An unknown class of a
-        /// plain <c>new</c> keeps the arguments as written and is reported by
-        /// <see cref="WarScriptLanguage.CheckInstantiation"/>.
+        /// plain <c>new</c> keeps the arguments as written
+        /// (<paramref name="matched"/> false) and is reported once the module
+        /// set is compiled: <see cref="WarScriptLanguage.CheckInstantiation"/>
+        /// when no file defines it, else
+        /// <see cref="WarScriptLanguage.CheckNamedInstantiation"/> (an import
+        /// naming the arguments of a class of its importer).
         /// </summary>
-        private List<IExpression> ConstructorArguments(ClassExpression ce, bool nested)
+        private List<IExpression> ConstructorArguments(ClassExpression ce, bool nested, out bool matched)
         {
+            matched = true;
             var names = ce.ArgumentNames;
             if (names == null) return ce.PropertiesExpressions;
 
-            var classDef = FindConstructorClass(ce.ClassName, nested);
+            var classDef = FindConstructorClass(ce.ClassName, nested, out var exact);
+            if (!exact && (classDef != null || !nested))
+                _script.CheckNamedInstantiation(ce.ClassName, classDef, _source,
+                    _line, ce.Line == _line && ce.Column > 0 ? ce.Column : _column);
             if (classDef == null)
             {
+                matched = false;
                 if (!nested) return ce.PropertiesExpressions;
                 throw new CompileError("Class '" + ce.ClassName + "' is not defined: named arguments need a class known at compile time",
                     _source, _line, ce.Line == _line && ce.Column > 0 ? ce.Column : _column);
@@ -2609,13 +2633,17 @@ namespace WarScript.Bytecode
         /// level in the file's; either then in the imports resolved so far.
         /// A <c>new</c> in a function or lambda runs with its caller's
         /// definitions, and an <c>obj.new C</c> in the class of <c>obj</c>,
-        /// so any class of that name nested in a class of this file may be
-        /// the one: then every such class, and the one the file's scope
-        /// chain finds, must take the same parameters, else the arguments
-        /// cannot be named (a compile error). Null when there is none.
+        /// so any class of that name nested in a class of this file or of an
+        /// import may be the one (<paramref name="exact"/> false): then every
+        /// such class, and the one the file's scope chain finds, must take
+        /// the same parameters, else the arguments cannot be named (a compile
+        /// error). The files not compiled yet are checked by
+        /// <see cref="WarScriptLanguage.CheckNamedInstantiation"/>. Null when
+        /// there is none.
         /// </summary>
-        private ClassDefinition? FindConstructorClass(string name, bool nested)
+        private ClassDefinition? FindConstructorClass(string name, bool nested, out bool exact)
         {
+            exact = true;
             var scope = _script.DefinitionContext.GetScope();
             if (!nested && _classDefinition != null)
             {
@@ -2626,6 +2654,7 @@ namespace WarScript.Bytecode
             var found = scope.GetClass(name) ?? _script.FindImportedClass(name);
             if (found != null && !nested && _functionDepth == 0 && _classDefinition == null) return found;
 
+            exact = false;
             var candidate = found;
             var ambiguous = false;
             void Search(DefinitionScope s)
@@ -2643,13 +2672,17 @@ namespace WarScript.Bytecode
                 }
             }
             Search(scope);
+            foreach (var imported in _script.ImportedScopes) Search(imported);
             if (ambiguous)
-                throw new CompileError("Class '" + name + "' is ambiguous: classes of that name that this 'new' may create take different parameters, so its arguments cannot be named",
+                throw new CompileError(AmbiguousClassMessage(name),
                     _source, _line, _column);
             return candidate;
         }
 
-        private static bool SameParameters(ClassDefinition a, ClassDefinition b)
+        internal static string AmbiguousClassMessage(string name) =>
+            "Class '" + name + "' is ambiguous: classes of that name that this 'new' may create take different parameters, so its arguments cannot be named";
+
+        internal static bool SameParameters(ClassDefinition a, ClassDefinition b)
         {
             var pa = a.ClassDetails.Properties;
             var pb = b.ClassDetails.Properties;
