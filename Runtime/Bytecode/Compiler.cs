@@ -2438,7 +2438,7 @@ namespace WarScript.Bytecode
         /// </summary>
         private FunctionDefinition? FindNamedMethod(string name, List<Token.Token> names)
         {
-            var classes = _script.ModuleSetClasses();
+            var classes = _script.ModuleSetClasses(file: _script.DefinitionContext.GetScope());
             FunctionDefinition? candidate = null;
             foreach (var c in classes)
             {
