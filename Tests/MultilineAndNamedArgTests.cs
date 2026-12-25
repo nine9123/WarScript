@@ -724,6 +724,47 @@ print (new A()).run()";
         }
 
         [Test]
+        public void NamedArguments_AmbiguousInATailCall_AreReportedAtTheFunctionName()
+        {
+            var result = Compile(
+                "class A()\n" +
+                "  fun mk(b, a)\n" +
+                "  end\n" +
+                "end\n" +
+                "fun mk(a, b)\n" +
+                "end\n" +
+                "fun make()\n" +
+                "  return mk(a: 1, b: 2)\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            Assert.AreEqual(1, result.Diagnostics.Count);
+            StringAssert.Contains("Function 'mk' is ambiguous", result.Diagnostics[0].Message);
+            Assert.AreEqual(8, result.Diagnostics[0].Line);
+            Assert.AreEqual(10, result.Diagnostics[0].Column);
+        }
+
+        [Test]
+        public void NamedArguments_InAFunction_MatchedToAMethodOfAnImport()
+        {
+            // make() called from a method of the import's class runs its mk.
+            var output = new System.Collections.Generic.List<string>();
+            var script = new WarScriptLanguage("main",
+                "import \"lib\"\n" +
+                "fun make()\n" +
+                "  return mk(b: 2, a: 1)\n" +
+                "end\n" +
+                "print new A().go()\n",
+                path => "class A()\n  fun mk(a, b)\n    return \"{a},{b}\"\n  end\n  fun go()\n    return make()\n  end\nend\n",
+                (s, msg) => output.Add(msg));
+
+            var result = script.Run();
+
+            Assert.IsTrue(result.IsOk, result.ToString());
+            Assert.AreEqual(new[] { "1,2" }, output);
+        }
+
+        [Test]
         public void NamedMethodArguments_AreMatchedByName_WithTheClassBelow()
         {
             var src = @"
