@@ -106,6 +106,10 @@ namespace WarScript.Context.Definition
             return _parent?.GetFunction(name, argumentsSize);
         }
 
+        /// <summary>The function a call with that many arguments finds in this scope itself (not its parents), or null.</summary>
+        internal FunctionDefinition? GetOwnFunction(string name, int argumentsSize)
+            => _functionIndex.TryGetValue((name, argumentsSize), out var functionDefinition) ? functionDefinition : null;
+
         /// <summary>
         /// Check that DefinitionScope contains the function
         /// </summary>

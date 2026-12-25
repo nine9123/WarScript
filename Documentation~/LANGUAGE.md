@@ -361,8 +361,11 @@ reads a field by its bare name. `@x` reads or writes field `x` of `this` and is
 checked at compile time against the fields of the class and its bases.
 `obj.x` on another instance is checked at run time (NameError for an unknown
 property); a name that is a field or method of no class at all is already a
-compile error (PROP-29). `obj.m(args)` calls a method (`Method 'm' with 0
-args not found` when the class has none of that arity).
+compile error (PROP-29). `obj.m(args)` calls a method: the class's own, else
+the first one found in its bases, depth-first in declaration order (`Method 'm'
+with 0 args not found` when none has that arity). The bases are the ones the
+instance was built with (found from where its `new` is). A top-level or native
+function is never called this way, whatever its name.
 
 **Lambdas** cannot use `this` or `@x` (PROP-16); neither can code outside every
 class.
@@ -394,6 +397,9 @@ anywhere in the module set (`Cannot reassign constant 'NAME'`).
 
 [Goldens: `language/test_classes_*.ws`, `language/class_body_names.ws`,
 `language/base_class_fields.ws`, `language/constructor_frames.ws`,
+`language/inherited_method_lookup.ws`, `language/inherited_method_native.ws`,
+`language/inherited_method_base_part.ws`,
+`errors/method_not_top_level.ws`,
 `language/at_field.ws`, `errors/constructor_arity.ws`,
 `errors/enum_member_write.ws`, `language/enum_member_unknown.ws`.]
 
