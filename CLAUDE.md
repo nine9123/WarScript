@@ -259,7 +259,7 @@ Function call dispatch (3 paths):
 |---|---|---|
 | Named function | `Call name arity` | DefinitionScope → MemoryScope fallback for globals |
 | Local lambda variable | `GetLocal` + `CallValue arity` | Stack value → direct call |
-| Class method | `CallMethod name arity` | Class DefinitionScope lookup |
+| Class method | `CallMethod name arity` | The class's own methods, then its bases' depth-first (`WarVM.FindClassWithMethod`, `DefinitionScope.GetOwnFunction`); never an outer scope's function |
 | Constructor | `NewInstance` / `NewNestedInstance` | Allocation step (whole instance graph, no code run), then one `Constructor` frame per body on the same VM (T1.1) |
 
 Other key features: superinstructions (fused compare+jump, this+property), inline caching, tail call optimization (disabled for local lambda targets), instruction/memory budgets, source-map debugger, coroutine suspend/resume.

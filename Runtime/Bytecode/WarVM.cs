@@ -1140,15 +1140,14 @@ namespace WarScript.Bytecode
                             if (DoHandleException(ref fi, ref code, ref constants)) break;
                             return;
                         }
-                        var classDef = FindClassWithMethod(classData.Definition, methodName, argCount);
-                        if (classDef == null)
+                        var classDef = FindClassWithMethod(classData.Definition, methodName, argCount, out var methodDef);
+                        if (classDef == null || methodDef == null)
                         {
                             RuntimeError(ScriptErrorKind.NameError, System.FormattableString.Invariant($"Method '{methodName}' with {argCount} args not found"));
                             if (DoHandleException(ref fi, ref code, ref constants)) break;
                             return;
                         }
 
-                        var methodDef = classDef.GetDefinitionScope().GetFunction(methodName, argCount)!;
                         var methodClassData = classData.GetRelation(classDef.ClassDetails.Name) ?? classData;
 
                         if (methodDef.Compiled != null && !StackFits(_sp - argCount - 1, methodDef.Compiled))
@@ -2601,19 +2600,56 @@ namespace WarScript.Bytecode
             return true;
         }
 
-        private static ClassDefinition? FindClassWithMethod(ClassDefinition classDef, string name, int arity)
+        /// <summary>
+        /// The class whose method <c>obj.name(...)</c> runs, and the method:
+        /// the class itself, then its bases depth-first in declaration order.
+        /// Only the methods a class defines itself count, not what its scope
+        /// falls back to: a top-level or native function of that name is not
+        /// a method, and must not hide an inherited one.
+        /// </summary>
+        private ClassDefinition? FindClassWithMethod(ClassDefinition classDef, string name, int arity,
+            out FunctionDefinition? method)
         {
+            method = classDef.GetDefinitionScope().GetOwnFunction(name, arity);
+            if (method != null) return classDef;
+            if (classDef.BaseTypes.Count == 0) return null;
+            _searchedClasses.Clear();
+            return FindInBases(classDef, name, arity, out method);
+        }
+
+        private ClassDefinition? FindInBases(ClassDefinition classDef, string name, int arity,
+            out FunctionDefinition? method)
+        {
+            method = null;
+            _searchedClasses.Add(classDef);
             var scope = classDef.GetDefinitionScope();
-            if (scope.ContainsFunction(name, arity)) return classDef;
             foreach (var baseType in classDef.BaseTypes)
             {
                 var baseDef = scope.GetClass(baseType.Name);
-                if (baseDef == null) continue;
-                var result = FindClassWithMethod(baseDef, name, arity);
+                if (baseDef == null || Searched(baseDef)) continue;
+                method = baseDef.GetDefinitionScope().GetOwnFunction(name, arity);
+                if (method != null) return baseDef;
+                var result = FindInBases(baseDef, name, arity, out method);
                 if (result != null) return result;
             }
             return null;
         }
+
+        // By reference: ClassDefinition.Equals compares the details only.
+        private bool Searched(ClassDefinition classDef)
+        {
+            foreach (var searched in _searchedClasses)
+                if (ReferenceEquals(searched, classDef)) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// The classes <see cref="FindInBases"/> has searched. Bases are
+        /// looked up from each class's own scope, which with nested classes
+        /// of the same names can lead back to a class already searched even
+        /// though <c>new</c>, looking from its own site, found no cycle.
+        /// </summary>
+        private readonly List<ClassDefinition> _searchedClasses = new();
 
         // ── Ordering ──
 
