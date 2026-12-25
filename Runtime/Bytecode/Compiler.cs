@@ -2023,7 +2023,7 @@ namespace WarScript.Bytecode
                     if (nci.Right is ClassExpression nestedCe)
                     {
                         CheckInstanceOperand(nci.Left, "Cannot instantiate nested class on non-class value");
-                        var nestedArguments = ConstructorArguments(nestedCe, nested: true);
+                        var nestedArguments = ConstructorArguments(nestedCe, nested: true, out _);
                         CheckInstantiation(nestedCe, nestedArguments.Count, nested: true);
                         foreach (var arg in nestedArguments)
                             CompileExpression(arg);
@@ -2341,8 +2341,10 @@ namespace WarScript.Bytecode
         // ── Class instantiation: new ClassName(args) ──
         private void CompileClassInstantiation(ClassExpression ce)
         {
-            var arguments = ConstructorArguments(ce, nested: false);
-            CheckInstantiation(ce, arguments.Count, nested: false);
+            var arguments = ConstructorArguments(ce, nested: false, out var matched);
+            // Unmatched names: the class only has to exist (-1) for the
+            // named-argument check to report the call.
+            CheckInstantiation(ce, matched ? arguments.Count : -1, nested: false);
             foreach (var arg in arguments)
                 CompileExpression(arg);
 
@@ -2363,17 +2365,26 @@ namespace WarScript.Bytecode
         /// <see cref="CompileError"/> at that name; so is a named <c>new</c>
         /// of a class the compiler cannot find (a nested <c>obj.new C</c>
         /// whose class is resolved only at run time). An unknown class of a
-        /// plain <c>new</c> keeps the arguments as written and is reported by
-        /// <see cref="WarScriptLanguage.CheckInstantiation"/>.
+        /// plain <c>new</c> keeps the arguments as written
+        /// (<paramref name="matched"/> false) and is reported once the module
+        /// set is compiled: <see cref="WarScriptLanguage.CheckInstantiation"/>
+        /// when no file defines it, else
+        /// <see cref="WarScriptLanguage.CheckNamedInstantiation"/> (an import
+        /// naming the arguments of a class of its importer).
         /// </summary>
-        private List<IExpression> ConstructorArguments(ClassExpression ce, bool nested)
+        private List<IExpression> ConstructorArguments(ClassExpression ce, bool nested, out bool matched)
         {
+            matched = true;
             var names = ce.ArgumentNames;
             if (names == null) return ce.PropertiesExpressions;
 
-            var classDef = FindConstructorClass(ce.ClassName, nested);
+            var classDef = FindConstructorClass(ce.ClassName, nested, out var exact);
+            if (!exact && (classDef != null || !nested))
+                _script.CheckNamedInstantiation(ce.ClassName, classDef, _source,
+                    _line, ce.Line == _line && ce.Column > 0 ? ce.Column : _column);
             if (classDef == null)
             {
+                matched = false;
                 if (!nested) return ce.PropertiesExpressions;
                 throw new CompileError("Class '" + ce.ClassName + "' is not defined: named arguments need a class known at compile time",
                     _source, _line, ce.Line == _line && ce.Column > 0 ? ce.Column : _column);
@@ -2403,13 +2414,17 @@ namespace WarScript.Bytecode
         /// level in the file's; either then in the imports resolved so far.
         /// A <c>new</c> in a function or lambda runs with its caller's
         /// definitions, and an <c>obj.new C</c> in the class of <c>obj</c>,
-        /// so any class of that name nested in a class of this file may be
-        /// the one: then every such class, and the one the file's scope
-        /// chain finds, must take the same parameters, else the arguments
-        /// cannot be named (a compile error). Null when there is none.
+        /// so any class of that name nested in a class of this file or of an
+        /// import may be the one (<paramref name="exact"/> false): then every
+        /// such class, and the one the file's scope chain finds, must take
+        /// the same parameters, else the arguments cannot be named (a compile
+        /// error). The files not compiled yet are checked by
+        /// <see cref="WarScriptLanguage.CheckNamedInstantiation"/>. Null when
+        /// there is none.
         /// </summary>
-        private ClassDefinition? FindConstructorClass(string name, bool nested)
+        private ClassDefinition? FindConstructorClass(string name, bool nested, out bool exact)
         {
+            exact = true;
             var scope = _script.DefinitionContext.GetScope();
             if (!nested && _classDefinition != null)
             {
@@ -2420,6 +2435,7 @@ namespace WarScript.Bytecode
             var found = scope.GetClass(name) ?? _script.FindImportedClass(name);
             if (found != null && !nested && _functionDepth == 0 && _classDefinition == null) return found;
 
+            exact = false;
             var candidate = found;
             var ambiguous = false;
             void Search(DefinitionScope s)
@@ -2437,13 +2453,17 @@ namespace WarScript.Bytecode
                 }
             }
             Search(scope);
+            foreach (var imported in _script.ImportedScopes) Search(imported);
             if (ambiguous)
-                throw new CompileError("Class '" + name + "' is ambiguous: classes of that name that this 'new' may create take different parameters, so its arguments cannot be named",
+                throw new CompileError(AmbiguousClassMessage(name),
                     _source, _line, _column);
             return candidate;
         }
 
-        private static bool SameParameters(ClassDefinition a, ClassDefinition b)
+        internal static string AmbiguousClassMessage(string name) =>
+            "Class '" + name + "' is ambiguous: classes of that name that this 'new' may create take different parameters, so its arguments cannot be named";
+
+        internal static bool SameParameters(ClassDefinition a, ClassDefinition b)
         {
             var pa = a.ClassDetails.Properties;
             var pb = b.ClassDetails.Properties;

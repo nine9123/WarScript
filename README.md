@@ -504,7 +504,8 @@ function defined further down passes them in the order written.
 
 Constructors take named arguments too: `new Unit(hp: 100, name: "Soldier")`. They follow the same
 rules (an omitted parameter is `null`; an unknown or repeated name is a compile error), but are
-matched by the compiler once the whole file is parsed, so the class may be defined below the `new`.
+matched by the compiler once the whole file is parsed, so the class may be defined below the `new`
+(but not in a file that imports this one: that is a compile error).
 
 #### Multi-line calls
 

@@ -88,6 +88,18 @@ namespace Tests
         }
 
         [Test]
+        public void CallDynamic_AfterAFailedCompile_IsHalted_NotAMissingFunction()
+        {
+            var runner = new Runner("fun tick()\nend\nx = (1\n");
+
+            foreach (var result in new[] { runner.CallDynamic("tick"), runner.CallDynamic("abs", WarValue.FromNumeric(F64.FromInt(-4))) })
+            {
+                Assert.AreEqual(ScriptStatus.Halted, result.Status, result.ToString());
+                Assert.AreEqual(ScriptErrorKind.CompileError, result.Error.Kind);
+            }
+        }
+
+        [Test]
         public void CallDynamic_Native_ReturnsItsValue()
         {
             var result = new Runner("").CallDynamic("abs", WarValue.FromNumeric(F64.FromInt(-4)));

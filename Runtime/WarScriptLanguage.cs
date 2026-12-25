@@ -196,6 +196,12 @@ namespace WarScript
         // (CheckInstantiations); null otherwise.
         private List<(string Class, int Arguments, bool Nested, string? File, string? Source, int Line, int Column)>? _instantiations;
 
+        // While Compile() runs: every `new` with named arguments whose class
+        // may be, or could only be, one of a file compiled later (Matched:
+        // the class its names were matched to, or null), checked by
+        // CheckNamedInstantiations; null otherwise.
+        private List<(string Class, ClassDefinition? Matched, string? File, string? Source, int Line, int Column)>? _namedInstantiations;
+
         // While Compile() runs: every `obj.x` / `obj.m(...)` the
         // compiler emitted (T3.8, PROP-29; Enum: the left operand's name when
         // it is a bare global read), and the members of every enum declared
@@ -694,6 +700,7 @@ namespace WarScript
             var warnings = new List<CompileDiagnostic>();
             _compileWarnings = warnings;
             _instantiations = new List<(string, int, bool, string?, string?, int, int)>();
+            _namedInstantiations = new List<(string, ClassDefinition?, string?, string?, int, int)>();
             _propertyUses = new List<(string, string?, string?, string?, int, int)>();
             _enumMembers = new Dictionary<string, HashSet<string>>(System.StringComparer.Ordinal);
             _globalReads = new List<(string, bool, string?, string?, int, int)>();
@@ -720,6 +727,7 @@ namespace WarScript
                 var module = StatementParser.ParseModule(this, tokens, ScriptName);
                 _cachedCompiled = Compiler.CompileScript(this, module.TopLevel, _definitionScope);
                 CheckInstantiations();
+                CheckNamedInstantiations();
                 CheckProperties();
                 CheckGlobalReads();
                 CheckCalls();
@@ -795,6 +803,7 @@ namespace WarScript
             {
                 _compileWarnings = null;
                 _instantiations = null;
+                _namedInstantiations = null;
                 _propertyUses = null;
                 _enumMembers = null;
                 _globalReads = null;
@@ -1012,6 +1021,10 @@ namespace WarScript
             return null;
         }
 
+        /// <summary>The definitions of the imports resolved so far, while a module set is compiled; else none.</summary>
+        internal IReadOnlyList<DefinitionScope> ImportedScopes =>
+            _parsingImports ?? (IReadOnlyList<DefinitionScope>)System.Array.Empty<DefinitionScope>();
+
         /// <summary>
         /// The kind of body the parser is in (T3.3): set and restored by
         /// <see cref="StatementParser"/>, read by it and by the expression
@@ -1094,13 +1107,53 @@ namespace WarScript
         }
 
         /// <summary>
+        /// Records a <c>new <paramref name="className"/>(a: 1)</c> whose
+        /// names the compiler matched to <paramref name="matched"/>, though
+        /// another class of that name may be the one created, or (null) to
+        /// no class, none being known yet. Checked by
+        /// <see cref="CheckNamedInstantiations"/> once every class of the
+        /// module set is known. Ignored outside <see cref="Compile"/>.
+        /// </summary>
+        internal void CheckNamedInstantiation(string className, ClassDefinition? matched, string? file, int line, int column) =>
+            _namedInstantiations?.Add((className, matched, file, ParsingSource, line, column));
+
+        /// <summary>
+        /// The compile errors for every recorded <c>new C(a: 1)</c> that a
+        /// file compiled after it (an importer's, or a later import) makes
+        /// wrong: its class is only defined there, so the arguments could
+        /// not be matched, or a class <c>C</c> there takes other parameters
+        /// than the one they were matched to. A class no file defines is
+        /// reported by <see cref="CheckInstantiations"/>. The host's classes
+        /// do not count: the module set's hide them.
+        /// </summary>
+        private void CheckNamedInstantiations()
+        {
+            if (_namedInstantiations == null || _namedInstantiations.Count == 0) return;
+            var classes = ModuleSetClasses(host: false);
+            foreach (var (name, matched, file, source, line, column) in _namedInstantiations)
+            {
+                foreach (var c in classes)
+                {
+                    if (c.ClassDetails.Name != name) continue;
+                    if (matched != null && Compiler.SameParameters(matched, c)) continue;
+                    var message = matched == null
+                        ? $"Class '{name}' is defined in a file compiled after this one: named arguments need a class known at compile time"
+                        : Compiler.AmbiguousClassMessage(name);
+                    ReportCompileError(new Exception.CompileError(message, file, line, column).LocateIn(file, source));
+                    break;
+                }
+            }
+        }
+
+        /// <summary>
         /// Every class <c>new</c> can instantiate while <see cref="Compile"/>
         /// runs (T3.8): those at the top level of each file of the module
         /// set, the classes nested in them, and the classes of the host's
-        /// definition scopes. A class defined inside a function or a block is
-        /// never found by <c>new</c> at runtime, so it is not one.
+        /// definition scopes (unless <paramref name="host"/> is false). A
+        /// class defined inside a function or a block is never found by
+        /// <c>new</c> at runtime, so it is not one.
         /// </summary>
-        private List<ClassDefinition> ModuleSetClasses()
+        private List<ClassDefinition> ModuleSetClasses(bool host = true)
         {
             var classes = new List<ClassDefinition>();
             void Add(DefinitionScope scope)
@@ -1114,7 +1167,8 @@ namespace WarScript
             Add(_definitionScope);
             if (_parsingImports != null)
                 foreach (var imported in _parsingImports) Add(imported);
-            for (var host = _definitionScope.Parent; host != null; host = host.Parent) Add(host);
+            if (host)
+                for (var scope = _definitionScope.Parent; scope != null; scope = scope.Parent) Add(scope);
             return classes;
         }
 

@@ -363,9 +363,9 @@ print total";
         // Named constructor arguments (goldens: language/named_constructor_*.ws)
         // ─────────────────────────────────────────────────────────────
 
-        private static CompileResult Compile(string source)
+        private static CompileResult Compile(string source, string lib = null)
         {
-            var script = new WarScriptLanguage("main", source, null, (s, msg) => { });
+            var script = new WarScriptLanguage("main", source, path => path == "lib" ? lib : null, (s, msg) => { });
             script.LogUnhandledErrors = false;
             return script.Compile();
         }
@@ -499,6 +499,85 @@ print c.a + "","" + c.b";
 
             Assert.IsFalse(result.Success);
             StringAssert.Contains("Class 'Part' is ambiguous", result.Diagnostics[0].Message);
+        }
+
+        [Test]
+        public void NamedConstructorArguments_InAnImport_OfAClassOfItsImporter_AreACompileError()
+        {
+            // The import is compiled before the importer's class is known;
+            // the arguments used to be passed in the order written.
+            var result = Compile(
+                "import \"lib\"\n" +
+                "class Unit(team, hp)\n" +
+                "end\n",
+                "fun make()\n" +
+                "  return new Unit(hp: 5, team: \"Red\")\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            Assert.AreEqual(1, result.Diagnostics.Count);
+            StringAssert.Contains("Class 'Unit' is defined in a file compiled after this one", result.Diagnostics[0].Message);
+            Assert.AreEqual("lib", result.Diagnostics[0].ScriptName);
+            Assert.AreEqual(2, result.Diagnostics[0].Line);
+            Assert.AreEqual(14, result.Diagnostics[0].Column, "at the class name");
+        }
+
+        [Test]
+        public void NamedConstructorArguments_InAnImport_WithAShadowingNestedClassInItsImporter_AreACompileError()
+        {
+            var result = Compile(
+                "import \"lib\"\n" +
+                "class A()\n" +
+                "  class C(b, a)\n" +
+                "  end\n" +
+                "  fun go()\n" +
+                "    return make()\n" +
+                "  end\n" +
+                "end\n",
+                "class C(a, b)\n" +
+                "end\n" +
+                "fun make()\n" +
+                "  return new C(a: 1, b: 2)\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Class 'C' is ambiguous", result.Diagnostics[0].Message);
+            Assert.AreEqual("lib", result.Diagnostics[0].ScriptName);
+        }
+
+        [Test]
+        public void NamedNestedConstructorArguments_WithAnImportedNestedClassOfOtherParameters_AreACompileError()
+        {
+            var result = Compile(
+                "import \"lib\"\n" +
+                "class A()\n" +
+                "  class Part(x, y)\n" +
+                "  end\n" +
+                "end\n" +
+                "b = new B\n" +
+                "p = b.new Part(x: 1, y: 2)\n",
+                "class B()\n" +
+                "  class Part(y, x)\n" +
+                "  end\n" +
+                "end\n");
+
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Class 'Part' is ambiguous", result.Diagnostics[0].Message);
+        }
+
+        [Test]
+        public void NamedNestedConstructorArguments_OfAnImportedNestedClass_AreAccepted()
+        {
+            var output = new System.Collections.Generic.List<string>();
+            var script = new WarScriptLanguage("main",
+                "import \"lib\"\nb = new B\np = b.new Part(x: 1, y: 2)\nprint \"{p.x},{p.y}\"\n",
+                path => "class B()\n  class Part(y, x)\n  end\nend\n",
+                (s, msg) => output.Add(msg));
+
+            var result = script.Run();
+
+            Assert.IsTrue(result.IsOk, result.ToString());
+            Assert.AreEqual(new[] { "1,2" }, output);
         }
 
         [Test]

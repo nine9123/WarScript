@@ -71,11 +71,15 @@ namespace WarScript.Native
         /// returns its result. A function that is not defined is an optional
         /// callback the script left out: nothing runs and the result is Ok
         /// with a null value (<see cref="HasFunction"/> tells the two apart).
+        /// A halted script answers Halted whatever the name, as every entry
+        /// does: one that did not compile has no functions to find.
         /// A native is called directly, so an exception it throws reaches the
         /// caller.
         /// </summary>
         public ScriptResult CallDynamic(string functionName, params WarValue[] arguments)
         {
+            if (Script.IsHalted) return Script.HaltedResult();
+
             var function = Script.GetFunction(functionName, arguments.Length);
             if (function == null) return ScriptResult.Ok(WarValue.Null);
 
