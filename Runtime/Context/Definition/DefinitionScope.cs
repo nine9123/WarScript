@@ -58,7 +58,26 @@ namespace WarScript.Context.Definition
         /// it (one namespace, 5.8). Null after <see cref="Clear"/>.
         /// </summary>
         internal DeclaredDefinitions? Declared;
-        
+
+        /// <summary>
+        /// The definitions of every file this scope's file imports, directly
+        /// or through another import: the ones whose functions it may replace
+        /// (<see cref="DeclaredDefinitions.AddFunction"/>). Null when it
+        /// imports nothing, and after <see cref="Clear"/>.
+        /// </summary>
+        private HashSet<DefinitionScope>? _imports;
+
+        /// <summary>Records a resolved import of this scope's file, with the files that one imports.</summary>
+        internal void AddImport(DefinitionScope imported)
+        {
+            _imports ??= new HashSet<DefinitionScope>();
+            _imports.Add(imported);
+            if (imported._imports != null) _imports.UnionWith(imported._imports);
+        }
+
+        /// <summary>Whether this scope's file imports the file of <paramref name="other"/>, directly or not.</summary>
+        internal bool Imports(DefinitionScope other) => _imports != null && _imports.Contains(other);
+
         public DefinitionScope(WarScriptLanguage script, DefinitionScope? parent)
         {
             _script = script;
@@ -161,6 +180,24 @@ namespace WarScript.Context.Definition
         }
 
         /// <summary>
+        /// Removes this scope's own function of <paramref name="name"/>
+        /// reachable with <paramref name="argumentsSize"/> arguments, which a
+        /// file importing this one replaces: a call from this file then finds
+        /// the replacement through the parent scopes, as every other file does.
+        /// </summary>
+        internal void RemoveFunction(string name, int argumentsSize)
+        {
+            var function = GetOwnFunction(name, argumentsSize);
+            if (function == null) return;
+            function.IsReplaced = true;
+            Functions.RemoveAll(f => ReferenceEquals(f, function));
+            for (int arity = function.Details.MinArity; arity <= function.Details.Arguments.Count; arity++)
+                if (ReferenceEquals(GetOwnFunction(name, arity), function))
+                    _functionIndex.Remove((name, arity));
+            _script.DefinitionsChanged();
+        }
+
+        /// <summary>
         /// Copy all locally defined functions and classes into the target scope.
         /// Used by import to merge an imported file's definitions into the caller's scope.
         /// </summary>
@@ -215,6 +252,7 @@ namespace WarScript.Context.Definition
             Functions.Clear();
             _functionIndex.Clear();
             _imported = null;
+            _imports = null;
             Declared = null;
             _script.DefinitionsChanged();
         }
@@ -225,10 +263,12 @@ namespace WarScript.Context.Definition
     /// (a definition scope, or the top level of a module set), with where,
     /// so that a second definition of the same function name and arity, or
     /// of the same class name, is a compile error naming the first (PROP-12).
+    /// Only a function of a file the second one's file imports may be defined
+    /// again: the importer's replaces it in the whole module set.
     /// </summary>
     internal sealed class DeclaredDefinitions
     {
-        private readonly Dictionary<string, List<(int MinArity, int MaxArity, string? File, int Line)>> _functions = new();
+        private readonly Dictionary<string, List<(int MinArity, int MaxArity, string? File, int Line, DefinitionScope Scope)>> _functions = new();
         private readonly Dictionary<string, (string? File, int Line)> _classes = new();
 
         /// <summary>
@@ -237,19 +277,37 @@ namespace WarScript.Context.Definition
         /// arguments, or returns the message for the first definition it
         /// overlaps (and records nothing). <paramref name="file"/> is the file
         /// being parsed, left out of the message when the first is there too.
+        /// <paramref name="scope"/> is what the function is defined in; one it
+        /// overlaps in a file that scope's file imports is not a duplicate but
+        /// replaced (removed from its scope), if the new function takes every
+        /// number of arguments the replaced one does: the calls written for
+        /// that one reach the new one.
         /// </summary>
-        public string? AddFunction(string name, int minArity, int maxArity, string? file, int line)
+        public string? AddFunction(string name, int minArity, int maxArity, string? file, int line, DefinitionScope scope)
         {
             if (!_functions.TryGetValue(name, out var defined))
-                _functions[name] = defined = new List<(int, int, string?, int)>();
+                _functions[name] = defined = new List<(int, int, string?, int, DefinitionScope)>();
             foreach (var d in defined)
             {
                 if (d.MinArity > maxArity || minArity > d.MaxArity) continue;
+                var imported = scope.Imports(d.Scope);
+                if (imported && minArity <= d.MinArity && d.MaxArity <= maxArity) continue;
                 var arity = System.Math.Max(d.MinArity, minArity);
-                return System.FormattableString.Invariant(
+                var message = System.FormattableString.Invariant(
                     $"Function '{name}' with {arity} argument{(arity == 1 ? "" : "s")} is already defined{Where(d.File, d.Line, file)}");
+                return imported
+                    ? message + System.FormattableString.Invariant(
+                        $": a function replacing it must also take {d.MinArity} to {d.MaxArity} arguments")
+                    : message;
             }
-            defined.Add((minArity, maxArity, file, line));
+            for (int i = defined.Count - 1; i >= 0; i--)
+            {
+                var d = defined[i];
+                if (d.MinArity > maxArity || minArity > d.MaxArity) continue;
+                d.Scope.RemoveFunction(name, d.MaxArity);
+                defined.RemoveAt(i);
+            }
+            defined.Add((minArity, maxArity, file, line, scope));
             return null;
         }
 

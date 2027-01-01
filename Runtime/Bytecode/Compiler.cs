@@ -2362,8 +2362,7 @@ namespace WarScript.Bytecode
                     throw new CompileError((method ? "Method '" : "Function '") + call.Name + "' has no parameter '" + names[i].Value + "'",
                         _source, names[i].RowNumber > 0 ? names[i].RowNumber : _line, names[i].Column);
 
-            if (!exact)
-                _script.CheckNamedCall(call.Name, definition, method, _source, CallLine(call), CallColumn(call));
+            _script.CheckNamedCall(call.Name, definition, method, exact, _source, CallLine(call), CallColumn(call));
 
             var arguments = new List<IExpression>(parameters.Count);
             foreach (var parameter in parameters)

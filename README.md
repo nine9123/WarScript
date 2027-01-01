@@ -424,7 +424,8 @@ Functions are resolved by **(name, argument count)** — two functions with the 
 different arities are distinct. Defining a function again with an arity the first one already
 takes (counting the arities its default parameters allow), or a class name again, is a compile
 error — in the same file, in a class (methods), or anywhere among a script and the files it
-imports, which share one namespace. So is a function with the name and an arity of a native
+imports, which share one namespace; only a function of a file you import can be
+[replaced](#replacing-an-imported-function). So is a function with the name and an arity of a native
 (`fun abs(n)` against the stdlib's `abs`: `Function 'abs' with 1 argument shadows a native
 function`); a method may take a native's name, and then a bare call inside its class reaches the
 method (the host log says `Shadowing native function 'abs'`).
@@ -902,7 +903,8 @@ import runs again on the next `Run`), and a `yield` in it, or in a function it c
 `TypeError` (`Cannot yield while importing 'path'`): an import cannot suspend. A `const` or `enum` of an imported file cannot be reassigned by the
 importer, nor one of the importer by an import, and a named-argument call to an imported function is put in its parameter order. A
 script and its imports share one namespace: a function (name and arity) or class that two of them
-define is a compile error at the second definition, naming the file of the first; importing the
+define is a compile error at the second definition, naming the file of the first (unless it
+[replaces an imported function](#replacing-an-imported-function)); importing the
 same file through two imports is not. The imported functions and classes belong to the script as
 soon as it compiles, so the host can `GetFunction` and `Call` them before `Run`; only the imported
 files' top-level code waits for `Run`.
@@ -916,6 +918,35 @@ anything — a missing, unreadable or broken import, an import cycle or a defini
 an import both define makes it throw `InvalidDataException` (the compile error is its
 `InnerException`) and leaves the instance unchanged. After `LoadBytecode` the imported functions
 and classes can be called before `Run`, as after `Compile`.
+
+#### Replacing an imported function
+
+A script can define a function again that a file it imports (directly or through another import)
+defines. Its version replaces the imported one everywhere, including in the imported file's own
+code:
+
+```ruby
+# shop.ws
+fun price(item)
+    return 10
+end
+fun describe(item)
+    return item + ": " + price(item)
+end
+
+# main.ws
+import "shop"
+fun price(item)
+    return 7
+end
+print describe("sword")    # → sword: 7
+```
+
+The replacement must take every number of arguments the original takes (`price(item, count = 1)`
+can replace `price(item)`, not the other way round), and the same parameters if a call names them.
+The original can no longer be called. An import's top-level code runs before the importer's, so a
+replacement it calls must not read globals the importer sets later. Two imports that do not import one another
+still cannot define the same function, and classes and native functions cannot be replaced.
 
 #### Importing precompiled bytecode
 

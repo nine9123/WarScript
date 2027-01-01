@@ -32,6 +32,12 @@ namespace WarScript.Context.Definition
         /// </summary>
         public CompiledFunction Compiled { get; set; }
 
+        /// <summary>
+        /// Whether a file importing this function's file defines it again, so
+        /// that one runs instead (<see cref="Definition.DefinitionScope.RemoveFunction"/>).
+        /// </summary>
+        internal bool IsReplaced;
+
         public FunctionDefinition(FunctionDetails details, FunctionStatement statement, DefinitionScope definitionScope)
         {
             Details = details;

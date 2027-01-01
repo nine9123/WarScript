@@ -342,16 +342,20 @@ namespace Tests
         }
 
         [Test]
-        public void ImportOfLoadedBytecode_DefiningAFunctionTheScriptDefines_IsACompileError()
+        public void FunctionOfABytecodeImport_IsReplacedByItsImporters()
         {
+            // The script replaces a function of an import's import, and the
+            // bytecode import one of its own source import.
+            var files = new Dictionary<string, string>
+            {
+                ["inner"] = "fun f() return \"inner f\" end\nfun g() return \"inner g\" end\nfun both() return f() + \", \" + g() end"
+            };
             var bytecode = new Dictionary<string, byte[]>
             {
-                ["outer"] = Compile("import \"inner\"")
+                ["outer"] = Compile("import \"inner\"\nfun g() return \"outer g\" end\nfun h() return both() + \", \" + k() end\nfun k() return \"outer k\" end", files)
             };
-            var files = new Dictionary<string, string> { ["inner"] = "fun f() return 1 end" };
-            var e = Assert.Throws<WarScript.Exception.SyntaxException>(() =>
-                Run("import \"outer\"\nfun f() return 2 end", bytecode, files));
-            StringAssert.Contains("Function 'f' with 0 arguments is already defined in 'inner'", e.Message);
+            var (_, output) = Run("import \"outer\"\nfun f() return \"main f\" end\nfun k() return \"main k\" end\nprint h()", bytecode, files);
+            Assert.AreEqual(new[] { "main f, outer g, main k" }, output);
         }
 
         [Test]

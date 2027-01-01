@@ -127,11 +127,92 @@ namespace Tests
         }
 
         [Test]
-        public void Import_FunctionDefinedAgainInTheImporter_IsACompileErrorNamingTheImport()
+        public void Import_FunctionDefinedAgainInTheImporter_ReplacesTheImports()
         {
-            var files = new Dictionary<string, string> { ["lib"] = "\nfun helper(x) return x end" };
+            var files = new Dictionary<string, string> { ["lib"] = "fun helper(x) return x end\nfun twice(x) return helper(x) * 2 end" };
+            var (script, output) = Run("import \"lib\"\nfun helper(y) return y + 1 end\nprint helper(1)\nprint twice(1)", files);
+            Assert.AreEqual(new[] { "2", "4" }, output);
+
+            // The host reaches the replacement too, and it survives a reload.
+            var handle = script.GetFunction("helper", 1);
+            Assert.AreEqual(2f, script.Call(handle, WarScript.Expression.Value.WarValue.FromNumeric(FixMath.F64.FromInt(1))).Value.Numeric.Float);
+            script.Reload("import \"lib\"");
+            Assert.AreEqual(1f, script.Call(handle, WarScript.Expression.Value.WarValue.FromNumeric(FixMath.F64.FromInt(1))).Value.Numeric.Float);
+        }
+
+        [Test]
+        public void Import_ReplacementTakingFewerArguments_IsACompileErrorNamingTheImport()
+        {
+            var files = new Dictionary<string, string> { ["lib"] = "\nfun helper(x, y = 1) return x end" };
             var (_, result, _) = Compile("import \"lib\"\nfun helper(y) return y end", Files(files));
-            AssertCompileError(result, "Function 'helper' with 1 argument is already defined in 'lib' at line 2", "import_test", 2);
+            AssertCompileError(result, "Function 'helper' with 1 argument is already defined in 'lib' at line 2"
+                + ": a function replacing it must also take 1 to 2 arguments", "import_test", 2);
+        }
+
+        [Test]
+        public void Import_ReplacementWithDefaults_ReplacesEveryOverload()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["lib"] = "fun f(a) return 1 end\nfun f(a, b) return 2 end\nfun f(a, b, c) return 3 end\nfun all() return [f(0), f(0, 0), f(0, 0, 0)] end"
+            };
+            var (_, output) = Run("import \"lib\"\nfun f(a, b = 5) return 10 end\nprint all()", files);
+            Assert.AreEqual(new[] { "[10, 10, 3]" }, output);
+        }
+
+        [Test]
+        public void Import_FunctionDefinedTwiceInTheImporter_IsStillACompileError()
+        {
+            var files = new Dictionary<string, string> { ["lib"] = "fun helper() return 1 end" };
+            var (_, result, _) = Compile("import \"lib\"\nfun helper() return 2 end\nfun helper() return 3 end", Files(files));
+            AssertCompileError(result, "Function 'helper' with 0 arguments is already defined at line 2", "import_test", 3);
+        }
+
+        [Test]
+        public void Import_ClassDefinedAgainInTheImporter_IsStillACompileError()
+        {
+            var files = new Dictionary<string, string> { ["lib"] = "class Unit end" };
+            var (_, result, _) = Compile("import \"lib\"\nclass Unit end", Files(files));
+            AssertCompileError(result, "Class 'Unit' is already defined in 'lib' at line 1", "import_test", 2);
+        }
+
+        [Test]
+        public void Import_SharedImport_ReplacedByOneImporter_IsReplacedForTheOther()
+        {
+            // 'b' is compiled and run before 'a' replaces the function, or
+            // after it; either way it calls the replacement.
+            var files = new Dictionary<string, string>
+            {
+                ["common"] = "fun f() return \"common\" end",
+                ["a"] = "import \"common\"\nfun f() return \"a\" end",
+                ["b"] = "import \"common\"\nprint f()\nfun g() return f() end"
+            };
+            foreach (var order in new[] { "import \"a\"\nimport \"b\"", "import \"b\"\nimport \"a\"" })
+            {
+                var (_, output) = Run(order + "\nprint g()", files);
+                Assert.AreEqual(new[] { "a", "a" }, output, order);
+            }
+
+            // Two importers replacing it do not import one another: a duplicate.
+            files["b"] = "import \"common\"\nfun f() return \"b\" end";
+            var (_, result, _) = Compile("import \"a\"\nimport \"b\"", Files(files));
+            AssertCompileError(result, "Function 'f' with 0 arguments is already defined in 'a' at line 2", "b", 2);
+        }
+
+        // At the top level, in a method and in a function.
+        [TestCase("print sub(b: 1, a: 5)")]
+        [TestCase("class C\n    fun m() return sub(b: 1, a: 5) end\nend")]
+        [TestCase("fun g() return sub(b: 1, a: 5) end")]
+        public void Import_NamedCallOfAReplacedFunction_NeedsTheSameParameters(string call)
+        {
+            var files = new Dictionary<string, string> { ["lib"] = "fun sub(a, b) return a - b end\n" + call };
+            var (_, result, _) = Compile("import \"lib\"\nfun sub(b, a) return b - a end", Files(files));
+            Assert.IsFalse(result.Success);
+            StringAssert.Contains("Function 'sub' is ambiguous", result.Diagnostics[0].Message);
+            Assert.AreEqual("lib", result.Diagnostics[0].ScriptName);
+
+            (_, result, _) = Compile("import \"lib\"\nfun sub(a, b) return b - a end", Files(files));
+            Assert.IsTrue(result.Success);
         }
 
         [Test]
@@ -622,7 +703,7 @@ namespace Tests
                 ["missing"] = (new Dictionary<string, string>(), "Import 'lib' not found"),
                 ["broken"] = (new Dictionary<string, string> { ["lib"] = "fun helper(" }, ""),
                 ["cycle"] = (new Dictionary<string, string> { ["lib"] = "import \"lib2\"", ["lib2"] = "import \"lib\"" }, "Circular import: lib -> lib2 -> lib"),
-                ["duplicate"] = (new Dictionary<string, string> { ["lib"] = "fun helper() return 1 end\nfun old() return 2 end" }, "Function 'old' with 0 arguments is already defined in 'main'")
+                ["duplicate"] = (new Dictionary<string, string> { ["lib"] = "fun helper() return 1 end\nfun old(a = 1) return 2 end" }, "Function 'old' with 0 arguments is already defined in 'lib' at line 2")
             };
             foreach (var c in cases)
             {
@@ -644,6 +725,26 @@ namespace Tests
                 Assert.IsTrue(old.IsOk, c.Key);
                 Assert.AreEqual("old", old.Value.TextValue, c.Key);
             }
+        }
+
+        [Test]
+        public void LoadBytecode_FunctionReplacingAnImports_IsReplacedAsFromSource()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["lib"] = "import \"deep\"\nprint helper()\nfun helper() return deep_fn() end",
+                ["deep"] = "fun deep_fn() return \"deep\" end"
+            };
+            var bytes = Saved("import \"lib\"\nfun deep_fn() return \"main\" end\nprint helper()", files);
+            var output = new List<string>();
+            var loaded = Instance("", files, output);
+            loaded.LoadBytecode(new System.IO.MemoryStream(bytes));
+            Assert.IsTrue(loaded.Run().IsOk);
+            Assert.AreEqual(new[] { "main", "main" }, output);
+
+            var again = new System.IO.MemoryStream();
+            loaded.SaveBytecode(again);
+            CollectionAssert.AreEqual(bytes, again.ToArray());
         }
 
         [Test]

@@ -421,9 +421,19 @@ arities overlap an existing one, or a second class of the same name, is a
 compile error (PROP-12), and so is a function with the name and an arity of a
 native.
 
+**Replacing an imported function.** The exception is a function of a file that
+the defining file imports, directly or through another import: the new function
+replaces it for the whole module set, so the imported file's own functions,
+methods and top-level code (which runs before the importer's) call the
+replacement too. It must take every number of arguments the replaced function
+takes, and the same parameters if a call in the module set names them. The
+replaced function can no longer be called. Two files that do not import one
+another cannot define the same function, and a class cannot be replaced.
+
 [Goldens: `modules/import_order.ws` (initialization order and one namespace,
 with `order_left.ws`, `order_right.ws`, `order_base.ws`), `modules/cycle_a.ws`,
 `modules/import_not_found.ws`, `modules/duplicate_across_files.ws`,
+`modules/replace_import.ws`, `modules/replace_fewer_arguments.ws`,
 `language/import_after_statement.ws`, `language/import_in_block.ws`,
 `language/duplicate_definitions.ws`, `language/function_shadows_native.ws`;
 bytecode imports, re-running a failed import and `yield` in an import:

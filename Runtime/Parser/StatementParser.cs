@@ -455,7 +455,8 @@ namespace WarScript
         /// <summary>
         /// Records a function or class definition in the namespace of the
         /// scope it goes into (PROP-12), or throws the duplicate-definition
-        /// error at <paramref name="at"/>, its name.
+        /// error at <paramref name="at"/>, its name. A function of an
+        /// imported file is replaced instead (<see cref="DeclaredDefinitions.AddFunction"/>).
         /// </summary>
         private void CheckDuplicate(System.Func<DeclaredDefinitions, string> add, Token.Token at)
         {
@@ -588,7 +589,8 @@ namespace WarScript
             };
             var functionScope = _script.DefinitionContext.NewScope();
             var functionDetails = new FunctionDetails(name.Value, arguments, minArity);
-            CheckDuplicate(d => d.AddFunction(name.Value, functionDetails.MinArity, arguments.Count, _script.ParsingFile, name.RowNumber), name);
+            CheckDuplicate(d => d.AddFunction(name.Value, functionDetails.MinArity, arguments.Count, _script.ParsingFile, name.RowNumber,
+                _script.DefinitionContext.GetScope()), name);
             if (!(_compositeStatement is ClassStatement)) CheckShadowsNative(functionDetails, name);
             var functionDefinition = new FunctionDefinition(functionDetails, functionStatement, functionScope);
             _script.DefinitionContext.GetScope().AddFunction(functionDefinition);
