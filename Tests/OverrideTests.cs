@@ -260,6 +260,23 @@ namespace Tests
             Files("lib", "fun price(item, count = 1) return item + count end\nfun f() return price(item: \"f\") + price(\"f\") end\nprint price(item: \"t\")\nprint f()"),
             "t5", "f5f5");
 
+        // The importer's own functions are not known yet when an
+        // import is compiled, whether the importer is source or bytecode: they
+        // neither take the named call (a function of fewer parameters) ...
+        [Test]
+        public void ANamedCallInAnImport_IsNotMatchedToAFunctionOfItsImporter() => AssertRuns(
+            "import \"mid\"\nprint g()",
+            Files("lib", "fun f(p, q) return \"lib {p} {q}\" end\nfun g() return f(p: 7) end",
+                "mid", "import \"lib\"\nfun f(p = 1) return \"mid \" + p end\nprint g()"),
+            "lib 7 null", "lib 7 null");
+
+        // ... nor make it ambiguous (a function of more parameters).
+        [Test]
+        public void ANamedCallInAnImport_IsNotAmbiguousWithAFunctionOfItsImporter() => AssertRuns(
+            "import \"lib\"\nfun f(p, q, r) return \"main\" end\nprint g()",
+            Files("lib", "fun f(p, q) return \"lib {p} {q}\" end\nfun g() return f(p: 7) end"),
+            "lib 7 null");
+
         [Test]
         public void AMethodWithOtherParameters_StillMakesANamedCallAmbiguous()
         {

@@ -904,8 +904,7 @@ namespace WarScript
             {
                 loadedScope!.Declared = importerScope.Declared;
                 chain.Add(path);
-                foreach (var nested in loadedImports)
-                    ResolveImport(nested, 0, 0, path, null, loadedScope, chain);
+                ResolveImportsOfLoaded(loadedScope, loadedImports, path, chain);
                 chain.RemoveAt(chain.Count - 1);
 
                 // Its definitions join the namespace (PROP-12); a clash is
@@ -957,6 +956,27 @@ namespace WarScript
         }
 
         /// <summary>
+        /// Resolves the imports listed by a bytecode module,
+        /// <paramref name="file"/>, whose definitions are
+        /// <paramref name="loaded"/>. Its source imports are compiled without
+        /// seeing those definitions, as the imports of a source file are (it
+        /// is not parsed yet then): else a call with named arguments in one
+        /// could be matched to another function than when everything is
+        /// compiled from source.
+        /// </summary>
+        private void ResolveImportsOfLoaded(DefinitionScope loaded, IReadOnlyList<string> imports, string? file, List<string> chain)
+        {
+            var importer = new DefinitionScope(this, loaded.Parent) { Declared = loaded.Declared };
+            var first = _parsingImports!.Count;
+            foreach (var path in imports)
+                ResolveImport(path, 0, 0, file, null, importer, chain);
+
+            loaded.AddImportsOf(importer);
+            for (int i = first; i < _parsingImports.Count; i++)
+                if (_parsingImports[i].Parent == importer) _parsingImports[i].Reparent(loaded);
+        }
+
+        /// <summary>
         /// Adds the definitions of a bytecode module, <paramref name="file"/>,
         /// to the namespace <paramref name="scope"/> shares with the files it
         /// imports, which are resolved already, so that the rules for a source
@@ -1002,9 +1022,7 @@ namespace WarScript
             DefinitionContext.PushScope(scope);
             try
             {
-                var chain = new List<string>();
-                foreach (var path in imports)
-                    ResolveImport(path, 0, 0, ScriptName, null, scope, chain);
+                ResolveImportsOfLoaded(scope, imports, ScriptName, new List<string>());
                 if (DeclareLoaded(scope, ScriptName) is { } clash)
                     throw new Exception.SyntaxException(clash).LocateIn(ScriptName, null);
                 CheckNamedInstantiations(scope);
@@ -2055,6 +2073,10 @@ namespace WarScript
             // imports' (one namespace, 5.8); an import of the module now
             // falls back to the instance's definitions.
             scope.CopyLocalDefinitionsTo(_definitionScope);
+            // Its classes too: a call in a method looks in the class's scope and
+            // then its parents, and only the instance's definitions have the imports'.
+            foreach (var c in scope.ClassDefinitions)
+                c.GetDefinitionScope().Reparent(_definitionScope);
             foreach (var imported in importScopes)
                 if (imported.Parent == scope) imported.Reparent(_definitionScope);
             foreach (var imported in importScopes)

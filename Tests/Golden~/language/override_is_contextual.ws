@@ -1,5 +1,6 @@
-# `override` is special only directly before `fun` at the start of a statement
-# (LANGUAGE.md section 1): elsewhere it is a name like any other.
+# `override` is special only directly before `fun`, `class` or `enum` at the
+# start of a statement (LANGUAGE.md section 1): elsewhere it is a name like any
+# other.
 override = 1
 override += 2
 print override                      # expect: 3

@@ -72,7 +72,13 @@ namespace WarScript.Context.Definition
         {
             _imports ??= new HashSet<DefinitionScope>();
             _imports.Add(imported);
-            if (imported._imports != null) _imports.UnionWith(imported._imports);
+            AddImportsOf(imported);
+        }
+
+        /// <summary>Records every file the file of <paramref name="other"/> imports as imported by this scope's file.</summary>
+        internal void AddImportsOf(DefinitionScope other)
+        {
+            if (other._imports != null) (_imports ??= new HashSet<DefinitionScope>()).UnionWith(other._imports);
         }
 
         /// <summary>Whether this scope's file imports the file of <paramref name="other"/>, directly or not.</summary>
