@@ -2362,6 +2362,8 @@ namespace WarScript.Bytecode
                     throw new CompileError((method ? "Method '" : "Function '") + call.Name + "' has no parameter '" + names[i].Value + "'",
                         _source, names[i].RowNumber > 0 ? names[i].RowNumber : _line, names[i].Column);
 
+            // When the function is known exactly, only an importer's override
+            // can run instead, and its parameters start with the same names.
             if (!exact)
                 _script.CheckNamedCall(call.Name, definition, method, _source, CallLine(call), CallColumn(call));
 

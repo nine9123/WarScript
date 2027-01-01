@@ -311,6 +311,9 @@ namespace WarScript
 
                 switch (token.Type)
                 {
+                    case TokenType.Variable when IsOverride(token):
+                        ParseOverride(token);
+                        break;
                     case TokenType.Variable:
                     case TokenType.Operator:
                     case TokenType.This:
@@ -338,6 +341,51 @@ namespace WarScript
                 if (statements[i].Column == 0 && statements[i].RowNumber == token.RowNumber)
                     statements[i].Column = token.Column;
         }
+
+        /// <summary>
+        /// Whether <paramref name="token"/>, a statement's first, is the
+        /// modifier <c>override</c>: a contextual word, special only when
+        /// a definition's keyword follows it on its line (which never
+        /// continues an expression), so a variable or a function may have
+        /// that name.
+        /// </summary>
+        private bool IsOverride(Token.Token token) =>
+            token.Value == "override" && Tokens.TryPeekSameLine(out var next) && next.Type == TokenType.Keyword
+            && (next.Value == "fun" || next.Value == "class" || next.Value == "enum");
+
+        /// <summary>
+        /// <c>override fun f(...)</c>: a function of a file's top level that
+        /// replaces one of an imported file (PROP-12). Anywhere else, and for
+        /// anything else, <c>override</c> is an error.
+        /// </summary>
+        private void ParseOverride(Token.Token token)
+        {
+            var definition = Tokens.Next(TokenType.Keyword);
+            var what = definition.Value == "class" ? "a class"
+                : definition.Value == "enum" ? "an enum"
+                : _compositeStatement is ClassStatement ? "a method"
+                : _imports == null ? "a function inside a block or a body"
+                : null;
+            if (what != null)
+                throw new SyntaxException("'override' is allowed only on a top-level function, not on " + what,
+                    token.RowNumber, token.Column);
+            ParseFunctionDefinition(definition, isOverride: true);
+        }
+
+        /// <summary>
+        /// <c>original</c> is reserved for calling the function an
+        /// <c>override fun</c> replaces: nothing may be declared with that
+        /// name. Throws at <paramref name="line"/>, <paramref name="column"/>,
+        /// the name.
+        /// </summary>
+        internal static void CheckReservedName(string name, int line, int column)
+        {
+            if (name == "original")
+                throw new SyntaxException("'original' is a reserved name: nothing can be declared with it", line, column);
+        }
+
+        private static void CheckReservedName(Token.Token name) =>
+            CheckReservedName(name.Value, name.RowNumber, name.Column);
 
         private void ParseExpressionStatement(Token.Token rowToken)
         {
@@ -455,7 +503,9 @@ namespace WarScript
         /// <summary>
         /// Records a function or class definition in the namespace of the
         /// scope it goes into (PROP-12), or throws the duplicate-definition
-        /// error at <paramref name="at"/>, its name.
+        /// error at <paramref name="at"/>, its name. An <c>override fun</c>
+        /// replaces imported functions instead, or is an error there when it
+        /// cannot (<see cref="DeclaredDefinitions.AddFunction"/>).
         /// </summary>
         private void CheckDuplicate(System.Func<DeclaredDefinitions, string> add, Token.Token at)
         {
@@ -488,6 +538,7 @@ namespace WarScript
         /// </summary>
         internal static void CheckParameter(List<string> parameters, Token.Token parameter)
         {
+            CheckReservedName(parameter);
             if (parameters.Contains(parameter.Value))
                 throw new SyntaxException("Parameter '" + parameter.Value + "' is declared twice",
                     parameter.RowNumber, parameter.Column);
@@ -515,6 +566,7 @@ namespace WarScript
         private ClassDetails ReadClassDetails(bool declaration)
         {
             var className = Tokens.Next(TokenType.Variable);
+            if (declaration) CheckReservedName(className);
             RejectLegacyParameters(className);
             var classArguments = new List<string>();
 
@@ -538,9 +590,10 @@ namespace WarScript
             return new ClassDetails(className.Value, classArguments);
         }
 
-        private void ParseFunctionDefinition(Token.Token rowToken)
+        private void ParseFunctionDefinition(Token.Token rowToken, bool isOverride = false)
         {
             var name = Tokens.Next(TokenType.Variable);
+            CheckReservedName(name);
             RejectLegacyParameters(name);
             var arguments = new List<string>();
             var defaults = new List<(string Name, IExpression DefaultExpr)>();
@@ -588,9 +641,12 @@ namespace WarScript
             };
             var functionScope = _script.DefinitionContext.NewScope();
             var functionDetails = new FunctionDetails(name.Value, arguments, minArity);
-            CheckDuplicate(d => d.AddFunction(name.Value, functionDetails.MinArity, arguments.Count, _script.ParsingFile, name.RowNumber), name);
+            // Before the next check, which may replace an imported function.
             if (!(_compositeStatement is ClassStatement)) CheckShadowsNative(functionDetails, name);
-            var functionDefinition = new FunctionDefinition(functionDetails, functionStatement, functionScope);
+            CheckDuplicate(d => d.AddFunction(functionDetails, isOverride, _script.ParsingFile, name.RowNumber,
+                _script.DefinitionContext.GetScope()), name);
+            var functionDefinition = new FunctionDefinition(functionDetails, functionStatement, functionScope)
+                { IsOverride = isOverride };
             _script.DefinitionContext.GetScope().AddFunction(functionDefinition);
 
             // parse function statements: a function directly in a class body is a method
@@ -647,6 +703,7 @@ namespace WarScript
             if (loopExpression is VariableExpression variable && Tokens.Peek(TokenType.Keyword, "in"))
             {
                 // loop <variable> in <bounds>
+                CheckReservedName(variable.Name, variable.Line, variable.Column);
                 Tokens.Next(TokenType.Keyword, "in");
                 var bounds = RequireExpression(ExpressionReader.ReadExpression(_script, Tokens), rowToken, "an iterable or a range after 'in'");
 
@@ -738,7 +795,11 @@ namespace WarScript
                 Tokens.Next();
 
                 if (Tokens.PeekSameLine(TokenType.Variable))
-                    errorVariable = Tokens.Next().Value;
+                {
+                    var errorToken = Tokens.Next();
+                    CheckReservedName(errorToken);
+                    errorVariable = errorToken.Value;
+                }
 
                 rescueStatement = new CompositeStatement(_script, rowToken.RowNumber, _compositeStatement.BlockName);
                 Parse(this, rescueStatement, _script.DefinitionContext.NewScope());
@@ -824,7 +885,9 @@ namespace WarScript
                     throw new SyntaxException(
                         "'global' is a reserved word: it must be followed by the names it declares, separated by commas",
                         rowToken.RowNumber, rowToken.Column);
-                names.Add(Tokens.Next(TokenType.Variable).Value);
+                var name = Tokens.Next(TokenType.Variable);
+                CheckReservedName(name);
+                names.Add(name.Value);
                 if (!Tokens.PeekSameLine(TokenType.GroupDivider, ","))
                     break;
                 Tokens.Next(); // the comma
@@ -841,6 +904,7 @@ namespace WarScript
         private void ParseConstStatement(Token.Token rowToken)
         {
             var name = Tokens.Next(TokenType.Variable);
+            CheckReservedName(name);
             Tokens.Next(TokenType.Operator, "=");
             var valueExpr = ExpressionReader.ReadExpression(_script, Tokens);
 
@@ -893,6 +957,7 @@ namespace WarScript
         private void ParseEnumStatement(Token.Token rowToken)
         {
             var enumName = Tokens.Next(TokenType.Variable);
+            CheckReservedName(enumName);
             var line = rowToken.RowNumber;
             var blockName = _compositeStatement.BlockName;
 
@@ -904,6 +969,7 @@ namespace WarScript
             while (!Tokens.Peek(TokenType.Keyword, "end"))
             {
                 var memberName = Tokens.Next(TokenType.Variable);
+                CheckReservedName(memberName);
                 // Each member once (T3.8, PROP-29).
                 if (!memberNames.Add(memberName.Value))
                     throw new SyntaxException("Enum member '" + memberName.Value + "' is already declared in enum '" + enumName.Value + "'",

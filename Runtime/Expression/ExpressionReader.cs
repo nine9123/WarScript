@@ -272,12 +272,27 @@ namespace WarScript.Expression
                 // The names are swapped: `left` was popped first, so it is the
                 // right-hand operand, and `right` the left-hand one.
                 var right = _operands.Pop();
-                _operands.Push(At(op.ToBinaryExpression(_script, right, left), token));
+                var binary = At(op.ToBinaryExpression(_script, right, left), token);
+                if (binary is AssignmentOperator assignment) CheckReservedTarget(assignment);
+                _operands.Push(binary);
             }
             else
             {
                 _operands.Push(At(op.ToUnaryExpression(_script, left), token));
             }
+        }
+
+        /// <summary>
+        /// An assignment declares a variable (in a class body a field, as
+        /// <c>@x = e</c> does there), which may not have a reserved name.
+        /// </summary>
+        private void CheckReservedTarget(AssignmentOperator assignment)
+        {
+            if (assignment.Left is VariableExpression variable)
+                StatementParser.CheckReservedName(variable.Name, variable.Line, variable.Column);
+            else if (_script.ParsingBody == ParseBody.ClassBody
+                     && assignment.Left is ClassPropertyOperator { Left: ThisExpression, Right: VariableExpression field })
+                StatementParser.CheckReservedName(field.Name, field.Line, field.Column);
         }
 
         // Position an expression at a token (T3.1).

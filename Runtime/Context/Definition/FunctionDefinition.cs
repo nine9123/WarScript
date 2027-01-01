@@ -32,6 +32,14 @@ namespace WarScript.Context.Definition
         /// </summary>
         public CompiledFunction Compiled { get; set; }
 
+        /// <summary>
+        /// Whether it was declared <c>override fun</c>: it replaces the
+        /// functions it overlaps of the files its own file imports
+        /// (<see cref="DeclaredDefinitions.AddFunction"/>). In the bytecode
+        /// file since format 15.
+        /// </summary>
+        internal bool IsOverride;
+
         public FunctionDefinition(FunctionDetails details, FunctionStatement statement, DefinitionScope definitionScope)
         {
             Details = details;

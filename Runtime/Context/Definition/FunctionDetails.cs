@@ -37,6 +37,20 @@ namespace WarScript.Context.Definition
             MinArity = minArity < 0 ? arguments.Count : minArity;
         }
         
+        /// <summary>
+        /// Whether the first parameters are all those of
+        /// <paramref name="other"/>, in order: the arguments of a call whose
+        /// names were matched to that function then reach the same
+        /// parameters here.
+        /// </summary>
+        internal bool StartsWithParametersOf(FunctionDetails other)
+        {
+            if (other.Arguments.Count > Arguments.Count) return false;
+            for (int i = 0; i < other.Arguments.Count; i++)
+                if (other.Arguments[i] != Arguments[i]) return false;
+            return true;
+        }
+
         public override bool Equals(object obj)
         {
             if (ReferenceEquals(this, obj)) return true;

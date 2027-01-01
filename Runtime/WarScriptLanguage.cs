@@ -196,14 +196,16 @@ namespace WarScript
         // (CheckInstantiations); null otherwise.
         private List<(string Class, int Arguments, bool Nested, string? File, string? Source, int Line, int Column)>? _instantiations;
 
-        // While Compile() runs: every `new` with named arguments whose class
-        // may be, or could only be, one of a file compiled later (Matched:
+        // While Compile() runs, or LoadBytecode() resolves the imports: every
+        // `new` with named arguments whose class may be, or could only be,
+        // one of a file compiled later (Matched:
         // the class its names were matched to, or null), checked by
         // CheckNamedInstantiations; null otherwise.
         private List<(string Class, ClassDefinition? Matched, string? File, string? Source, int Line, int Column)>? _namedInstantiations;
 
-        // While Compile() runs: every call with named arguments that may run
-        // a function of another file than the one its names were matched to
+        // While Compile() runs, or LoadBytecode() resolves the imports: every
+        // call with named arguments that may run a function of another file
+        // than the one its names were matched to
         // (Matched; Method: an `obj.m(a: 1)`), checked by CheckNamedCalls;
         // null otherwise.
         private List<(string Name, FunctionDefinition Matched, bool Method, string? File, string? Source, int Line, int Column)>? _namedCalls;
@@ -734,8 +736,8 @@ namespace WarScript
                 var module = StatementParser.ParseModule(this, tokens, ScriptName);
                 _cachedCompiled = Compiler.CompileScript(this, module.TopLevel, _definitionScope);
                 CheckInstantiations();
-                CheckNamedInstantiations();
-                CheckNamedCalls();
+                CheckNamedInstantiations(_definitionScope);
+                CheckNamedCalls(_definitionScope);
                 CheckProperties();
                 CheckGlobalReads();
                 CheckCalls();
@@ -888,7 +890,11 @@ namespace WarScript
             var start = chain.IndexOf(path);
             if (start >= 0)
                 throw Error("Circular import: " + string.Join(" -> ", chain.GetRange(start, chain.Count - start)) + " -> " + path);
-            if (ResolvedImports.ContainsKey(path)) return;
+            if (ResolvedImports.TryGetValue(path, out var resolved))
+            {
+                importerScope.AddImport(resolved.Definitions);
+                return;
+            }
 
             // Precompiled first, as when the import ran. Its own imports are
             // in its module header (format 10, T3.7) and are resolved first,
@@ -898,23 +904,15 @@ namespace WarScript
             {
                 loadedScope!.Declared = importerScope.Declared;
                 chain.Add(path);
-                foreach (var nested in loadedImports)
-                    ResolveImport(nested, 0, 0, path, null, loadedScope, chain);
+                ResolveImportsOfLoaded(loadedScope, loadedImports, path, chain);
                 chain.RemoveAt(chain.Count - 1);
 
                 // Its definitions join the namespace (PROP-12); a clash is
                 // reported here, as the file has no source to point into.
-                var declared = importerScope.Declared;
-                if (declared != null)
-                {
-                    foreach (var c in loadedScope!.ClassDefinitions)
-                        if (declared.AddClass(c.ClassDetails.Name, path, 0) is { } clash)
-                            throw Error($"Cannot import '{path}': {clash}");
-                    foreach (var f in loadedScope.Functions)
-                        if (declared.AddFunction(f.Details.Name, f.Details.MinArity, f.Details.Arguments.Count, path, 0) is { } clash)
-                            throw Error($"Cannot import '{path}': {clash}");
-                }
+                if (DeclareLoaded(loadedScope, path) is { } clash)
+                    throw Error($"Cannot import '{path}': {clash}");
                 AddResolvedImport(new ImportedModule(path, precompiled, loadedScope!));
+                importerScope.AddImport(loadedScope);
                 _parsingImports?.Add(loadedScope!);
                 // Its top level and functions may write any global (PROP-27).
                 _globalWritesUnknown = true;
@@ -954,6 +952,49 @@ namespace WarScript
             }
             chain.RemoveAt(chain.Count - 1);
             _parsingImports?.Add(scope);
+            importerScope.AddImport(scope);
+        }
+
+        /// <summary>
+        /// Resolves the imports listed by a bytecode module,
+        /// <paramref name="file"/>, whose definitions are
+        /// <paramref name="loaded"/>. Its source imports are compiled without
+        /// seeing those definitions, as the imports of a source file are (it
+        /// is not parsed yet then): else a call with named arguments in one
+        /// could be matched to another function than when everything is
+        /// compiled from source.
+        /// </summary>
+        private void ResolveImportsOfLoaded(DefinitionScope loaded, IReadOnlyList<string> imports, string? file, List<string> chain)
+        {
+            var importer = new DefinitionScope(this, loaded.Parent) { Declared = loaded.Declared };
+            var first = _parsingImports!.Count;
+            foreach (var path in imports)
+                ResolveImport(path, 0, 0, file, null, importer, chain);
+
+            loaded.AddImportsOf(importer);
+            for (int i = first; i < _parsingImports.Count; i++)
+                if (_parsingImports[i].Parent == importer) _parsingImports[i].Reparent(loaded);
+        }
+
+        /// <summary>
+        /// Adds the definitions of a bytecode module, <paramref name="file"/>,
+        /// to the namespace <paramref name="scope"/> shares with the files it
+        /// imports, which are resolved already, so that the rules for a source
+        /// file's definitions apply: a clash is an error unless the function
+        /// is an override, which must replace one of theirs. Returns the
+        /// message for the first definition that breaks them, or null.
+        /// </summary>
+        private static string? DeclareLoaded(DefinitionScope scope, string? file)
+        {
+            var declared = scope.Declared;
+            if (declared == null) return null;
+            foreach (var c in scope.ClassDefinitions)
+                if (declared.AddClass(c.ClassDetails.Name, file, 0) is { } clash)
+                    return clash;
+            foreach (var f in scope.Functions)
+                if (declared.AddFunction(f.Details, f.IsOverride, file, 0, scope) is { } clash)
+                    return clash;
+            return null;
         }
 
         /// <summary>
@@ -962,34 +1003,37 @@ namespace WarScript
         /// does for source: <paramref name="imports"/> in order, each one's
         /// own imports first, under <paramref name="scope"/>, the module's
         /// definitions, which with every import share one namespace (5.8,
-        /// PROP-12). Fills <see cref="ResolvedImports"/> and returns the
+        /// PROP-12) and its rules, which hold without any import too: an
+        /// override then has nothing to replace. Fills
+        /// <see cref="ResolvedImports"/> and returns the
         /// definitions of every import resolved, in the order resolved.
-        /// Throws the compile error of the first that fails.
+        /// Throws the compile error of the first that fails, or of the first
+        /// named arguments in a source import that were matched to another
+        /// function or class than the one the module set runs: nothing would
+        /// report those at run time.
         /// </summary>
         private List<DefinitionScope> ResolveLoadedImports(IReadOnlyList<string> imports, DefinitionScope scope)
         {
             var resolved = new List<DefinitionScope>();
-            if (imports.Count == 0) return resolved;
-
-            var declared = new Context.Definition.DeclaredDefinitions();
-            foreach (var c in scope.ClassDefinitions)
-                declared.AddClass(c.ClassDetails.Name, ScriptName, 0);
-            foreach (var f in scope.Functions)
-                declared.AddFunction(f.Details.Name, f.Details.MinArity, f.Details.Arguments.Count, ScriptName, 0);
-
             _parsingImports = resolved;
-            scope.Declared = declared;
+            _namedInstantiations = new List<(string, ClassDefinition?, string?, string?, int, int)>();
+            _namedCalls = new List<(string, FunctionDefinition, bool, string?, string?, int, int)>();
+            scope.Declared = new Context.Definition.DeclaredDefinitions();
             DefinitionContext.PushScope(scope);
             try
             {
-                var chain = new List<string>();
-                foreach (var path in imports)
-                    ResolveImport(path, 0, 0, ScriptName, null, scope, chain);
+                ResolveImportsOfLoaded(scope, imports, ScriptName, new List<string>());
+                if (DeclareLoaded(scope, ScriptName) is { } clash)
+                    throw new Exception.SyntaxException(clash).LocateIn(ScriptName, null);
+                CheckNamedInstantiations(scope);
+                CheckNamedCalls(scope);
                 return resolved;
             }
             finally
             {
                 _parsingImports = null;
+                _namedInstantiations = null;
+                _namedCalls = null;
                 ParsingFile = null;
                 ParsingSource = null;
                 scope.Declared = null;
@@ -1105,7 +1149,7 @@ namespace WarScript
         /// another class of that name may be the one created, or (null) to
         /// no class, none being known yet. Checked by
         /// <see cref="CheckNamedInstantiations"/> once every class of the
-        /// module set is known. Ignored outside <see cref="Compile"/>.
+        /// module set is known.
         /// </summary>
         internal void CheckNamedInstantiation(string className, ClassDefinition? matched, string? file, int line, int column) =>
             _namedInstantiations?.Add((className, matched, file, ParsingSource, line, column));
@@ -1117,12 +1161,14 @@ namespace WarScript
         /// not be matched, or a class <c>C</c> there takes other parameters
         /// than the one they were matched to. A class no file defines is
         /// reported by <see cref="CheckInstantiations"/>. The host's classes
-        /// do not count: the module set's hide them.
+        /// do not count: the module set's hide them. <paramref name="main"/>
+        /// is the script's own definitions (in <see cref="LoadBytecode"/>,
+        /// not installed yet).
         /// </summary>
-        private void CheckNamedInstantiations()
+        private void CheckNamedInstantiations(DefinitionScope main)
         {
             if (_namedInstantiations == null || _namedInstantiations.Count == 0) return;
-            var classes = ModuleSetClasses(host: false);
+            var classes = ModuleSetClasses(host: false, file: main);
             foreach (var (name, matched, file, source, line, column) in _namedInstantiations)
             {
                 foreach (var c in classes)
@@ -1144,8 +1190,7 @@ namespace WarScript
         /// (<paramref name="method"/>), whose names the compiler matched to
         /// <paramref name="matched"/>, though another function of that name
         /// may be the one run. Checked by <see cref="CheckNamedCalls"/> once
-        /// every file of the module set is compiled. Ignored outside
-        /// <see cref="Compile"/>.
+        /// every file of the module set is compiled.
         /// </summary>
         internal void CheckNamedCall(string name, FunctionDefinition matched, bool method, string? file, int line, int column) =>
             _namedCalls?.Add((name, matched, method, file, ParsingSource, line, column));
@@ -1157,28 +1202,33 @@ namespace WarScript
         /// arguments the call passes, takes other parameters than the
         /// function its names were matched to. So does, for a call by name,
         /// a top-level function: the names may have been matched to a method,
-        /// the file defining the function being compiled later. The host's
+        /// the file defining the function being compiled later. A top-level
+        /// function may have more parameters after those the names were
+        /// matched to, as the override of the matched function may: each
+        /// argument still reaches the parameter it names. The host's
         /// functions do not count: they were known when the names were
-        /// matched.
+        /// matched. <paramref name="main"/> is as in
+        /// <see cref="CheckNamedInstantiations"/>.
         /// </summary>
-        private void CheckNamedCalls()
+        private void CheckNamedCalls(DefinitionScope main)
         {
             if (_namedCalls == null || _namedCalls.Count == 0) return;
             var methods = new List<DefinitionScope>();
-            foreach (var c in ModuleSetClasses(host: false)) methods.Add(c.GetDefinitionScope());
-            var functions = new List<DefinitionScope>(methods) { _definitionScope };
-            if (_parsingImports != null) functions.AddRange(_parsingImports);
+            foreach (var c in ModuleSetClasses(host: false, file: main)) methods.Add(c.GetDefinitionScope());
+            var topLevel = new List<DefinitionScope> { main };
+            if (_parsingImports != null) topLevel.AddRange(_parsingImports);
 
             foreach (var (name, matched, method, file, source, line, column) in _namedCalls)
             {
-                foreach (var scope in method ? methods : functions)
-                {
-                    if (!Compiler.Reaches(scope, name, matched.Details.Arguments.Count, out var other)
-                        || Compiler.SameParameters(matched, other!)) continue;
+                var arguments = matched.Details.Arguments.Count;
+                var ambiguous = methods.Exists(s => Compiler.Reaches(s, name, arguments, out var other)
+                    && !Compiler.SameParameters(matched, other!));
+                if (!ambiguous && !method)
+                    ambiguous = topLevel.Exists(s => Compiler.Reaches(s, name, arguments, out var other)
+                        && !other!.Details.StartsWithParametersOf(matched.Details));
+                if (ambiguous)
                     ReportCompileError(new Exception.CompileError(Compiler.AmbiguousCallMessage(name, method), file, line, column)
                         .LocateIn(file, source));
-                    break;
-                }
             }
         }
 
@@ -1652,12 +1702,14 @@ namespace WarScript
         /// Records an error of a module-set check (T3.8), unless the same
         /// message was already recorded at the same place (code the compiler
         /// emits twice, an ensure body inlined where a <c>break</c>/<c>next</c>
-        /// leaves it, records its uses twice).
+        /// leaves it, records its uses twice). Throws it outside
+        /// <see cref="Compile"/> (<see cref="LoadBytecode"/>).
         /// </summary>
         private void ReportCompileError(Exception.SyntaxException error)
         {
+            if (_compileErrors == null) throw error;
             var reason = error is Exception.CompileError c ? c.Reason : error.Message;
-            foreach (var e in _compileErrors!)
+            foreach (var e in _compileErrors)
                 if ((e is Exception.CompileError ce ? ce.Reason : e.Message) == reason && e.ScriptName == error.ScriptName
                     && e.Line == error.Line && e.Column == error.Column)
                     return;
@@ -2021,6 +2073,10 @@ namespace WarScript
             // imports' (one namespace, 5.8); an import of the module now
             // falls back to the instance's definitions.
             scope.CopyLocalDefinitionsTo(_definitionScope);
+            // Its classes too: a call in a method looks in the class's scope and
+            // then its parents, and only the instance's definitions have the imports'.
+            foreach (var c in scope.ClassDefinitions)
+                c.GetDefinitionScope().Reparent(_definitionScope);
             foreach (var imported in importScopes)
                 if (imported.Parent == scope) imported.Reparent(_definitionScope);
             foreach (var imported in importScopes)

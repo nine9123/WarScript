@@ -102,6 +102,8 @@ namespace WarScript.Bytecode
             foreach (var arg in funcDef.Details.Arguments)
                 WriteString(w, arg);
             w.Write((ushort)funcDef.Details.MinArity);
+            // An `override fun` (format 15): it replaces a function its file imports.
+            w.Write((byte)(funcDef.IsOverride ? 1 : 0));
             WriteCompiledFunction(w, funcDef.Compiled!);
         }
 
@@ -342,11 +344,14 @@ namespace WarScript.Bytecode
         private static void ReadDefinitionScope(BoundedReader r,
             WarScriptLanguage script, DefinitionScope scope, int depth)
         {
-            // Functions: name, argument count, min arity, body (at least 2 + 2 + 2 bytes and a function)
+            // Functions: name, argument count, min arity, override flag, body (at least 2 + 2 + 2 + 1 bytes and a function)
             var funcCount = r.Count(MinFunctionDefBytes, "function");
             for (int i = 0; i < funcCount; i++)
             {
                 var funcDef = ReadFunctionDef(r, depth);
+                // Only a top-level function can be one; a method's flag would be ignored.
+                if (funcDef.IsOverride && depth > 0)
+                    throw new InvalidDataException("Method '" + funcDef.Details.Name + "' is marked as an override in bytecode");
                 scope.AddFunction(funcDef);
             }
 
@@ -361,7 +366,7 @@ namespace WarScript.Bytecode
 
         // The smallest encodings, for checking counts against the bytes left.
         private const int MinCompiledFunctionBytes = 2 + 2 + 2 + 2 + 4 + 4 + 2 + 2; // empty name, no constants, code, line entries or local names
-        private const int MinFunctionDefBytes = 2 + 2 + 2 + MinCompiledFunctionBytes;
+        private const int MinFunctionDefBytes = 2 + 2 + 2 + 1 + MinCompiledFunctionBytes;
         private const int MinClassDefBytes = 2 + 2 + 2 + 1 + 1 + 2 + 2;
 
         private static FunctionDefinition ReadFunctionDef(BoundedReader r, int depth)
@@ -373,11 +378,14 @@ namespace WarScript.Bytecode
                 args.Add(r.String());
 
             var minArity = r.U16();
+            var isOverride = r.U8();   // format 15
+            if (isOverride > 1) throw new InvalidDataException("Invalid override flag in function '" + name + "'");
             var compiled = ReadCompiledFunction(r, depth);
 
             var details = new FunctionDetails(name, args, minArity);
             var funcDef = new FunctionDefinition(details, null!, null!);
             funcDef.Compiled = compiled;
+            funcDef.IsOverride = isOverride != 0;
             return funcDef;
         }
 
