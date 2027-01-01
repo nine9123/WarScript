@@ -5,11 +5,11 @@
 import "replace_middle"
 import "replace_lib"
 
-fun price(item, count = 1)
+override fun price(item, count = 1)
     return 7 * count
 end
 
-fun label(item)
+override fun label(item)
     return "main " + item
 end
 

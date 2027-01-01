@@ -181,15 +181,14 @@ namespace WarScript.Context.Definition
 
         /// <summary>
         /// Removes this scope's own function of <paramref name="name"/>
-        /// reachable with <paramref name="argumentsSize"/> arguments, which a
-        /// file importing this one replaces: a call from this file then finds
+        /// reachable with <paramref name="argumentsSize"/> arguments, which an
+        /// <c>override fun</c> of a file importing this one replaces: a call from this file then finds
         /// the replacement through the parent scopes, as every other file does.
         /// </summary>
         internal void RemoveFunction(string name, int argumentsSize)
         {
             var function = GetOwnFunction(name, argumentsSize);
             if (function == null) return;
-            function.IsReplaced = true;
             Functions.RemoveAll(f => ReferenceEquals(f, function));
             for (int arity = function.Details.MinArity; arity <= function.Details.Arguments.Count; arity++)
                 if (ReferenceEquals(GetOwnFunction(name, arity), function))
@@ -263,53 +262,92 @@ namespace WarScript.Context.Definition
     /// (a definition scope, or the top level of a module set), with where,
     /// so that a second definition of the same function name and arity, or
     /// of the same class name, is a compile error naming the first (PROP-12).
-    /// Only a function of a file the second one's file imports may be defined
-    /// again: the importer's replaces it in the whole module set.
+    /// Only an <c>override fun</c> may define a function again, one of a
+    /// file its own file imports: it replaces that one in the whole module set.
     /// </summary>
     internal sealed class DeclaredDefinitions
     {
-        private readonly Dictionary<string, List<(int MinArity, int MaxArity, string? File, int Line, DefinitionScope Scope)>> _functions = new();
+        private readonly Dictionary<string, List<(FunctionDetails Details, string? File, int Line, DefinitionScope Scope)>> _functions = new();
         private readonly Dictionary<string, (string? File, int Line)> _classes = new();
 
         /// <summary>
-        /// Records a function of <paramref name="name"/> reachable with
-        /// <paramref name="minArity"/> to <paramref name="maxArity"/>
-        /// arguments, or returns the message for the first definition it
-        /// overlaps (and records nothing). <paramref name="file"/> is the file
-        /// being parsed, left out of the message when the first is there too.
-        /// <paramref name="scope"/> is what the function is defined in; one it
-        /// overlaps in a file that scope's file imports is not a duplicate but
-        /// replaced (removed from its scope), if the new function takes every
-        /// number of arguments the replaced one does: the calls written for
-        /// that one reach the new one.
+        /// Records the function <paramref name="function"/>, or returns the
+        /// message of the error that keeps it from being defined (and
+        /// changes nothing). <paramref name="file"/> is the file being
+        /// parsed, left out of the message when the other definition is there
+        /// too; <paramref name="scope"/> is what the function is defined in.
+        /// <para>
+        /// A function that is not an override (<paramref name="isOverride"/>)
+        /// may overlap no other: the same name, reachable with the same
+        /// number of arguments. An override must overlap at least one, and
+        /// only functions of files its own file imports, which it replaces
+        /// (removes from their scopes). The calls written for a replaced
+        /// function reach the override, so it must take every number of
+        /// arguments that one does, and its parameters must start with that
+        /// one's: a named call, whose names the compiler turned into
+        /// positions (in bytecode nothing else is left of them), then passes
+        /// each argument to the parameter it was written for.
+        /// </para>
         /// </summary>
-        public string? AddFunction(string name, int minArity, int maxArity, string? file, int line, DefinitionScope scope)
+        public string? AddFunction(FunctionDetails function, bool isOverride, string? file, int line, DefinitionScope scope)
         {
+            var name = function.Name;
             if (!_functions.TryGetValue(name, out var defined))
-                _functions[name] = defined = new List<(int, int, string?, int, DefinitionScope)>();
-            foreach (var d in defined)
+                _functions[name] = defined = new List<(FunctionDetails, string?, int, DefinitionScope)>();
+
+            var overlapping = defined.FindAll(d =>
+                d.Details.MinArity <= function.Arguments.Count && function.MinArity <= d.Details.Arguments.Count);
+
+            // Every check comes before the first removal.
+            foreach (var d in overlapping)
+                if (!scope.Imports(d.Scope))
+                    return AlreadyDefined(d);
+            if (!isOverride)
             {
-                if (d.MinArity > maxArity || minArity > d.MaxArity) continue;
-                var imported = scope.Imports(d.Scope);
-                if (imported && minArity <= d.MinArity && d.MaxArity <= maxArity) continue;
-                var arity = System.Math.Max(d.MinArity, minArity);
-                var message = System.FormattableString.Invariant(
-                    $"Function '{name}' with {arity} argument{(arity == 1 ? "" : "s")} is already defined{Where(d.File, d.Line, file)}");
-                return imported
-                    ? message + System.FormattableString.Invariant(
-                        $": a function replacing it must also take {d.MinArity} to {d.MaxArity} arguments")
-                    : message;
+                if (overlapping.Count > 0)
+                    return AlreadyDefined(overlapping[0])
+                        + (overlapping.TrueForAll(d => TakesArgumentsOf(d.Details) && function.StartsWithParametersOf(d.Details))
+                            ? $"; write 'override fun {name}' to replace it"
+                            : "");
             }
-            for (int i = defined.Count - 1; i >= 0; i--)
+            else
             {
-                var d = defined[i];
-                if (d.MinArity > maxArity || minArity > d.MaxArity) continue;
-                d.Scope.RemoveFunction(name, d.MaxArity);
-                defined.RemoveAt(i);
+                if (overlapping.Count == 0)
+                    return $"Function '{name}' overrides nothing: no file imported here defines a function '{name}' taking "
+                        + Arguments(function.MinArity, function.Arguments.Count);
+                foreach (var d in overlapping)
+                    if (!TakesArgumentsOf(d.Details))
+                        return $"{CannotReplace(d)}: it must also take {Arguments(d.Details.MinArity, d.Details.Arguments.Count)}";
+                foreach (var d in overlapping)
+                    if (!function.StartsWithParametersOf(d.Details))
+                        return $"{CannotReplace(d)}: its parameters must start with ({string.Join(", ", d.Details.Arguments)})";
+
+                foreach (var d in overlapping)
+                {
+                    d.Scope.RemoveFunction(name, d.Details.Arguments.Count);
+                    defined.Remove(d);
+                }
             }
-            defined.Add((minArity, maxArity, file, line, scope));
+            defined.Add((function, file, line, scope));
             return null;
+
+            string AlreadyDefined((FunctionDetails Details, string? File, int Line, DefinitionScope Scope) d)
+            {
+                var arity = System.Math.Max(d.Details.MinArity, function.MinArity);
+                return $"Function '{name}' with {Arguments(arity, arity)} is already defined{Where(d.File, d.Line, file)}";
+            }
+
+            string CannotReplace((FunctionDetails Details, string? File, int Line, DefinitionScope Scope) d) =>
+                $"Function '{name}' cannot replace the one{Where(d.File, d.Line, file)}";
+
+            bool TakesArgumentsOf(FunctionDetails replaced) =>
+                function.MinArity <= replaced.MinArity && replaced.Arguments.Count <= function.Arguments.Count;
         }
+
+        /// <summary><c>1 argument</c>, <c>2 arguments</c>, <c>1 to 2 arguments</c>.</summary>
+        private static string Arguments(int min, int max) => min == max
+            ? System.FormattableString.Invariant($"{min} argument{(min == 1 ? "" : "s")}")
+            : System.FormattableString.Invariant($"{min} to {max} arguments");
 
         /// <summary>Records a class, or returns the message for the first definition of its name.</summary>
         public string? AddClass(string name, string? file, int line)

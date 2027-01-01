@@ -33,10 +33,12 @@ namespace WarScript.Context.Definition
         public CompiledFunction Compiled { get; set; }
 
         /// <summary>
-        /// Whether a file importing this function's file defines it again, so
-        /// that one runs instead (<see cref="Definition.DefinitionScope.RemoveFunction"/>).
+        /// Whether it was declared <c>override fun</c>: it replaces the
+        /// functions it overlaps of the files its own file imports
+        /// (<see cref="DeclaredDefinitions.AddFunction"/>). In the bytecode
+        /// file since format 15.
         /// </summary>
-        internal bool IsReplaced;
+        internal bool IsOverride;
 
         public FunctionDefinition(FunctionDetails details, FunctionStatement statement, DefinitionScope definitionScope)
         {

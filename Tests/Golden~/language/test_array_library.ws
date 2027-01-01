@@ -119,17 +119,17 @@ Array_clear(empty)
 assert empty == []
 
 # ── Array_copy ──
-original = [1, 2, 3]
-copy = Array_copy(original)
+source = [1, 2, 3]
+copy = Array_copy(source)
 assert copy == [1, 2, 3]
 
 # ── Copy is independent ──
 copy << 4
 assert copy == [1, 2, 3, 4]
-assert original == [1, 2, 3]
+assert source == [1, 2, 3]
 
-original[0] = 99
-assert original[0] == 99
+source[0] = 99
+assert source[0] == 99
 assert copy[0] == 1
 
 # ── Complex: stack with array library ──

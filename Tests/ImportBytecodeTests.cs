@@ -342,7 +342,7 @@ namespace Tests
         }
 
         [Test]
-        public void FunctionOfABytecodeImport_IsReplacedByItsImporters()
+        public void FunctionOfABytecodeImport_IsReplacedByAnOverrideOfItsImporters()
         {
             // The script replaces a function of an import's import, and the
             // bytecode import one of its own source import.
@@ -352,9 +352,9 @@ namespace Tests
             };
             var bytecode = new Dictionary<string, byte[]>
             {
-                ["outer"] = Compile("import \"inner\"\nfun g() return \"outer g\" end\nfun h() return both() + \", \" + k() end\nfun k() return \"outer k\" end", files)
+                ["outer"] = Compile("import \"inner\"\noverride fun g() return \"outer g\" end\nfun h() return both() + \", \" + k() end\nfun k() return \"outer k\" end", files)
             };
-            var (_, output) = Run("import \"outer\"\nfun f() return \"main f\" end\nfun k() return \"main k\" end\nprint h()", bytecode, files);
+            var (_, output) = Run("import \"outer\"\noverride fun f() return \"main f\" end\noverride fun k() return \"main k\" end\nprint h()", bytecode, files);
             Assert.AreEqual(new[] { "main f, outer g, main k" }, output);
         }
 

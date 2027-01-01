@@ -208,7 +208,7 @@ namespace WarScript
         // than the one its names were matched to
         // (Matched; Method: an `obj.m(a: 1)`), checked by CheckNamedCalls;
         // null otherwise.
-        private List<(string Name, FunctionDefinition Matched, bool Method, bool Exact, string? File, string? Source, int Line, int Column)>? _namedCalls;
+        private List<(string Name, FunctionDefinition Matched, bool Method, string? File, string? Source, int Line, int Column)>? _namedCalls;
 
         // While Compile() runs: every `obj.x` / `obj.m(...)` the
         // compiler emitted (T3.8, PROP-29; Enum: the left operand's name when
@@ -709,7 +709,7 @@ namespace WarScript
             _compileWarnings = warnings;
             _instantiations = new List<(string, int, bool, string?, string?, int, int)>();
             _namedInstantiations = new List<(string, ClassDefinition?, string?, string?, int, int)>();
-            _namedCalls = new List<(string, FunctionDefinition, bool, bool, string?, string?, int, int)>();
+            _namedCalls = new List<(string, FunctionDefinition, bool, string?, string?, int, int)>();
             _propertyUses = new List<(string, string?, string?, string?, int, int)>();
             _enumMembers = new Dictionary<string, HashSet<string>>(System.StringComparer.Ordinal);
             _globalReads = new List<(string, bool, string?, string?, int, int)>();
@@ -959,9 +959,10 @@ namespace WarScript
         /// <summary>
         /// Adds the definitions of a bytecode module, <paramref name="file"/>,
         /// to the namespace <paramref name="scope"/> shares with the files it
-        /// imports, which are resolved already, so its functions replace
-        /// theirs as a source file's do. Returns the message for the first
-        /// definition that clashes, or null.
+        /// imports, which are resolved already, so that the rules for a source
+        /// file's definitions apply: a clash is an error unless the function
+        /// is an override, which must replace one of theirs. Returns the
+        /// message for the first definition that breaks them, or null.
         /// </summary>
         private static string? DeclareLoaded(DefinitionScope scope, string? file)
         {
@@ -971,7 +972,7 @@ namespace WarScript
                 if (declared.AddClass(c.ClassDetails.Name, file, 0) is { } clash)
                     return clash;
             foreach (var f in scope.Functions)
-                if (declared.AddFunction(f.Details.Name, f.Details.MinArity, f.Details.Arguments.Count, file, 0, scope) is { } clash)
+                if (declared.AddFunction(f.Details, f.IsOverride, file, 0, scope) is { } clash)
                     return clash;
             return null;
         }
@@ -982,7 +983,9 @@ namespace WarScript
         /// does for source: <paramref name="imports"/> in order, each one's
         /// own imports first, under <paramref name="scope"/>, the module's
         /// definitions, which with every import share one namespace (5.8,
-        /// PROP-12). Fills <see cref="ResolvedImports"/> and returns the
+        /// PROP-12) and its rules, which hold without any import too: an
+        /// override then has nothing to replace. Fills
+        /// <see cref="ResolvedImports"/> and returns the
         /// definitions of every import resolved, in the order resolved.
         /// Throws the compile error of the first that fails, or of the first
         /// named arguments in a source import that were matched to another
@@ -992,11 +995,9 @@ namespace WarScript
         private List<DefinitionScope> ResolveLoadedImports(IReadOnlyList<string> imports, DefinitionScope scope)
         {
             var resolved = new List<DefinitionScope>();
-            if (imports.Count == 0) return resolved;
-
             _parsingImports = resolved;
             _namedInstantiations = new List<(string, ClassDefinition?, string?, string?, int, int)>();
-            _namedCalls = new List<(string, FunctionDefinition, bool, bool, string?, string?, int, int)>();
+            _namedCalls = new List<(string, FunctionDefinition, bool, string?, string?, int, int)>();
             scope.Declared = new Context.Definition.DeclaredDefinitions();
             DefinitionContext.PushScope(scope);
             try
@@ -1170,13 +1171,11 @@ namespace WarScript
         /// <c>obj.<paramref name="name"/>(a: 1)</c>
         /// (<paramref name="method"/>), whose names the compiler matched to
         /// <paramref name="matched"/>, though another function of that name
-        /// may be the one run: any the call may reach, or, when
-        /// <paramref name="exact"/>, only one replacing
-        /// <paramref name="matched"/>. Checked by <see cref="CheckNamedCalls"/> once
+        /// may be the one run. Checked by <see cref="CheckNamedCalls"/> once
         /// every file of the module set is compiled.
         /// </summary>
-        internal void CheckNamedCall(string name, FunctionDefinition matched, bool method, bool exact, string? file, int line, int column) =>
-            _namedCalls?.Add((name, matched, method, exact, file, ParsingSource, line, column));
+        internal void CheckNamedCall(string name, FunctionDefinition matched, bool method, string? file, int line, int column) =>
+            _namedCalls?.Add((name, matched, method, file, ParsingSource, line, column));
 
         /// <summary>
         /// The compile errors for every recorded <c>f(a: 1)</c> and
@@ -1185,9 +1184,10 @@ namespace WarScript
         /// arguments the call passes, takes other parameters than the
         /// function its names were matched to. So does, for a call by name,
         /// a top-level function: the names may have been matched to a method,
-        /// the file defining the function being compiled later. A call whose
-        /// function was known exactly only runs another one when an importer
-        /// replaced it, and is checked against that one. The host's
+        /// the file defining the function being compiled later. A top-level
+        /// function may have more parameters after those the names were
+        /// matched to, as the override of the matched function may: each
+        /// argument still reaches the parameter it names. The host's
         /// functions do not count: they were known when the names were
         /// matched. <paramref name="main"/> is as in
         /// <see cref="CheckNamedInstantiations"/>.
@@ -1199,20 +1199,18 @@ namespace WarScript
             foreach (var c in ModuleSetClasses(host: false, file: main)) methods.Add(c.GetDefinitionScope());
             var topLevel = new List<DefinitionScope> { main };
             if (_parsingImports != null) topLevel.AddRange(_parsingImports);
-            var functions = new List<DefinitionScope>(methods);
-            functions.AddRange(topLevel);
 
-            foreach (var (name, matched, method, exact, file, source, line, column) in _namedCalls)
+            foreach (var (name, matched, method, file, source, line, column) in _namedCalls)
             {
-                if (exact && !matched.IsReplaced) continue;
-                foreach (var scope in method ? methods : exact ? topLevel : functions)
-                {
-                    if (!Compiler.Reaches(scope, name, matched.Details.Arguments.Count, out var other)
-                        || Compiler.SameParameters(matched, other!)) continue;
+                var arguments = matched.Details.Arguments.Count;
+                var ambiguous = methods.Exists(s => Compiler.Reaches(s, name, arguments, out var other)
+                    && !Compiler.SameParameters(matched, other!));
+                if (!ambiguous && !method)
+                    ambiguous = topLevel.Exists(s => Compiler.Reaches(s, name, arguments, out var other)
+                        && !other!.Details.StartsWithParametersOf(matched.Details));
+                if (ambiguous)
                     ReportCompileError(new Exception.CompileError(Compiler.AmbiguousCallMessage(name, method), file, line, column)
                         .LocateIn(file, source));
-                    break;
-                }
             }
         }
 

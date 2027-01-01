@@ -127,10 +127,10 @@ namespace Tests
         }
 
         [Test]
-        public void Import_FunctionDefinedAgainInTheImporter_ReplacesTheImports()
+        public void Import_OverrideInTheImporter_ReplacesTheImports()
         {
             var files = new Dictionary<string, string> { ["lib"] = "fun helper(x) return x end\nfun twice(x) return helper(x) * 2 end" };
-            var (script, output) = Run("import \"lib\"\nfun helper(y) return y + 1 end\nprint helper(1)\nprint twice(1)", files);
+            var (script, output) = Run("import \"lib\"\noverride fun helper(x) return x + 1 end\nprint helper(1)\nprint twice(1)", files);
             Assert.AreEqual(new[] { "2", "4" }, output);
 
             // The host reaches the replacement too, and it survives a reload.
@@ -144,9 +144,9 @@ namespace Tests
         public void Import_ReplacementTakingFewerArguments_IsACompileErrorNamingTheImport()
         {
             var files = new Dictionary<string, string> { ["lib"] = "\nfun helper(x, y = 1) return x end" };
-            var (_, result, _) = Compile("import \"lib\"\nfun helper(y) return y end", Files(files));
-            AssertCompileError(result, "Function 'helper' with 1 argument is already defined in 'lib' at line 2"
-                + ": a function replacing it must also take 1 to 2 arguments", "import_test", 2);
+            var (_, result, _) = Compile("import \"lib\"\noverride fun helper(y) return y end", Files(files));
+            AssertCompileError(result, "Function 'helper' cannot replace the one in 'lib' at line 2"
+                + ": it must also take 1 to 2 arguments", "import_test", 2);
         }
 
         [Test]
@@ -156,7 +156,7 @@ namespace Tests
             {
                 ["lib"] = "fun f(a) return 1 end\nfun f(a, b) return 2 end\nfun f(a, b, c) return 3 end\nfun all() return [f(0), f(0, 0), f(0, 0, 0)] end"
             };
-            var (_, output) = Run("import \"lib\"\nfun f(a, b = 5) return 10 end\nprint all()", files);
+            var (_, output) = Run("import \"lib\"\noverride fun f(a, b = 5) return 10 end\nprint all()", files);
             Assert.AreEqual(new[] { "[10, 10, 3]" }, output);
         }
 
@@ -164,7 +164,7 @@ namespace Tests
         public void Import_FunctionDefinedTwiceInTheImporter_IsStillACompileError()
         {
             var files = new Dictionary<string, string> { ["lib"] = "fun helper() return 1 end" };
-            var (_, result, _) = Compile("import \"lib\"\nfun helper() return 2 end\nfun helper() return 3 end", Files(files));
+            var (_, result, _) = Compile("import \"lib\"\noverride fun helper() return 2 end\noverride fun helper() return 3 end", Files(files));
             AssertCompileError(result, "Function 'helper' with 0 arguments is already defined at line 2", "import_test", 3);
         }
 
@@ -184,7 +184,7 @@ namespace Tests
             var files = new Dictionary<string, string>
             {
                 ["common"] = "fun f() return \"common\" end",
-                ["a"] = "import \"common\"\nfun f() return \"a\" end",
+                ["a"] = "import \"common\"\noverride fun f() return \"a\" end",
                 ["b"] = "import \"common\"\nprint f()\nfun g() return f() end"
             };
             foreach (var order in new[] { "import \"a\"\nimport \"b\"", "import \"b\"\nimport \"a\"" })
@@ -194,7 +194,7 @@ namespace Tests
             }
 
             // Two importers replacing it do not import one another: a duplicate.
-            files["b"] = "import \"common\"\nfun f() return \"b\" end";
+            files["b"] = "import \"common\"\noverride fun f() return \"b\" end";
             var (_, result, _) = Compile("import \"a\"\nimport \"b\"", Files(files));
             AssertCompileError(result, "Function 'f' with 0 arguments is already defined in 'a' at line 2", "b", 2);
         }
@@ -206,12 +206,10 @@ namespace Tests
         public void Import_NamedCallOfAReplacedFunction_NeedsTheSameParameters(string call)
         {
             var files = new Dictionary<string, string> { ["lib"] = "fun sub(a, b) return a - b end\n" + call };
-            var (_, result, _) = Compile("import \"lib\"\nfun sub(b, a) return b - a end", Files(files));
-            Assert.IsFalse(result.Success);
-            StringAssert.Contains("Function 'sub' is ambiguous", result.Diagnostics[0].Message);
-            Assert.AreEqual("lib", result.Diagnostics[0].ScriptName);
+            var (_, result, _) = Compile("import \"lib\"\noverride fun sub(b, a) return b - a end", Files(files));
+            AssertCompileError(result, "Function 'sub' cannot replace the one in 'lib' at line 1: its parameters must start with (a, b)", "import_test", 2);
 
-            (_, result, _) = Compile("import \"lib\"\nfun sub(a, b) return b - a end", Files(files));
+            (_, result, _) = Compile("import \"lib\"\noverride fun sub(a, b) return b - a end", Files(files));
             Assert.IsTrue(result.Success);
         }
 
@@ -735,7 +733,7 @@ namespace Tests
                 ["lib"] = "import \"deep\"\nprint helper()\nfun helper() return deep_fn() end",
                 ["deep"] = "fun deep_fn() return \"deep\" end"
             };
-            var bytes = Saved("import \"lib\"\nfun deep_fn() return \"main\" end\nprint helper()", files);
+            var bytes = Saved("import \"lib\"\noverride fun deep_fn() return \"main\" end\nprint helper()", files);
             var output = new List<string>();
             var loaded = Instance("", files, output);
             loaded.LoadBytecode(new System.IO.MemoryStream(bytes));
@@ -748,9 +746,9 @@ namespace Tests
         }
 
         // The import changed since the script was saved: its named arguments
-        // were matched to its own function, which is not the one the loaded
-        // script makes it run, or to no class, a later import defining it.
-        [TestCase("fun sub(b, a) return b - a end", "fun sub(a, b) return a - b end\nprint sub(b: 1, a: 5)", "Function 'sub' is ambiguous")]
+        // were matched to its own function, though a method of the loaded
+        // script may be the one it runs, or to no class, a later import
+        // defining it. (A replaced function: OverrideTests.)
         [TestCase("class D\n    fun sub(b, a) return b - a end\nend", "fun sub(a, b) return a - b end\nfun g() return sub(b: 1, a: 5) end", "Function 'sub' is ambiguous")]
         [TestCase("", "fun g() return new C(b: 1, a: 5) end", "Class 'C' is defined in a file compiled after this one")]
         public void LoadBytecode_ImportWhoseNamedArgumentsAreForAnotherDefinition_IsRejected(string main, string lib, string message)

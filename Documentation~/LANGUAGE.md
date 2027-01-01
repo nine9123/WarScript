@@ -43,7 +43,14 @@ Every rule here that can be shown by running a script has a golden test under
   `else`, `end`, `loop`, `in`, `by`, `break`, `next`, `begin`, `rescue`, `ensure`,
   `raise`, `yield`, `import`, `const`, `enum`, `global`, `is`, `as`,
   `and`, `or`, `true`, `false`, `null`, `print`, `assert`. (`wait` and `until`
-  have their meaning only after `yield`.)
+  have their meaning only after `yield`, `override` only right before `fun`,
+  `class` or `enum` at the start of a statement; elsewhere they are names.)
+- **`original`** is reserved for a later version, where it may call the function
+  an `override fun` replaces: declaring anything of that name (a function,
+  method, class, enum or its member, constant, parameter, variable or field) is
+  a compile error.
+
+[Goldens: `language/override_is_contextual.ws`, `language/reserved_original.ws`.]
 
 ## 2. Values
 
@@ -195,6 +202,7 @@ loop i in a..b by s ... end   # step s, which must be greater than 0
 loop v in arr ... end         # each element (or each constructor parameter of an instance)
 break / next                  # leave / continue the innermost loop
 fun name(a, b = 1) ... end    # function; trailing parameters may have defaults
+override fun name(a) ... end  # replaces an imported function (section 8)
 return value                  # the value is optional
 begin ... rescue e ... ensure ... end
 raise value
@@ -232,7 +240,7 @@ file's). Of several functions of that name with different numbers of parameters,
 it is the one taking as many arguments as are named, if it has all those names,
 else the only one with more parameters that has them. In a function or lambda (which run with their caller's definitions)
 every function or method of that name the call may run must take the same
-parameters, and so must every method of that name for `obj.m(...)`, in every
+parameters (an override may add some, section 8), and so must every method of that name for `obj.m(...)`, in every
 file of the script and its imports; naming the arguments of a function value (a
 lambda in a variable) is a compile error.
 Constructors take named arguments too (section 7).
@@ -421,24 +429,43 @@ arities overlap an existing one, or a second class of the same name, is a
 compile error (PROP-12), and so is a function with the name and an arity of a
 native.
 
-**Replacing an imported function.** The exception is a function of a file that
-the defining file imports, directly or through another import: the new function
-replaces it for the whole module set, so the imported file's own functions,
-methods and top-level code (which runs before the importer's) call the
-replacement too. It must take every number of arguments the replaced function
-takes, and the same parameters if a call in the module set names them (not
-checked for a call in an import loaded from bytecode, which has no names left). The
-replaced function can no longer be called. Two files that do not import one
-another cannot define the same function, and a class cannot be replaced.
+**Replacing an imported function.** `override fun name(...)` replaces every
+function of that name whose arities it overlaps in a file that its own file
+imports, directly or through another import (an override there included). It
+does so for the whole module set: the imported file's own functions, methods
+and top-level code (which runs before the importer's) call the replacement too.
+The replaced function can no longer be called. These are compile errors at the
+override's name:
+
+- it overlaps no function of an imported file;
+- it does not take every number of arguments a function it replaces takes;
+- its parameters do not start with all those of a function it replaces, the same
+  names in the same order. More parameters may follow. Named arguments are
+  turned into positions when the caller is compiled, so this holds whether or
+  not any call names them.
+
+A call, with named arguments or not, that leaves out an argument gets the
+replacement's default. `override` is allowed only on a function at the top level
+of a file: a method, a function inside a block or a body, a class and an enum
+cannot be overrides. Two files that do not import one another cannot define the
+same function, and a native cannot be replaced, with or without `override`.
+
+The rules are the same for a file loaded from bytecode, which records its
+overrides: a function an import has gained since the file was compiled is a
+duplicate, and an override whose function is gone is an error. (The error is
+then at the `import`, or an `InvalidDataException` for the loaded file itself. A
+bytecode file may still define a function named like a native: the host logs it.)
 
 [Goldens: `modules/import_order.ws` (initialization order and one namespace,
 with `order_left.ws`, `order_right.ws`, `order_base.ws`), `modules/cycle_a.ws`,
 `modules/import_not_found.ws`, `modules/duplicate_across_files.ws`,
-`modules/replace_import.ws`, `modules/replace_fewer_arguments.ws`,
+`modules/replace_import.ws`, `modules/replace_named_arguments.ws`,
+`modules/replace_without_override.ws`, `modules/replace_nothing.ws`,
+`modules/replace_fewer_arguments.ws`, `modules/replace_other_parameters.ws`,
 `language/import_after_statement.ws`, `language/import_in_block.ws`,
 `language/duplicate_definitions.ws`, `language/function_shadows_native.ws`;
 bytecode imports, re-running a failed import and `yield` in an import:
-`ImportTests`.]
+`ImportTests`; overrides in bytecode: `OverrideTests`.]
 
 ## 9. Errors
 
@@ -498,7 +525,8 @@ Errors:
   twice or naming no parameter (of a function or a constructor); `obj.x` where no class has `x`; an unknown
   enum member; `this` or `@x` outside a class or in a lambda; `@x` that is not a
   field of the class (PROP-29);
-- the scope errors of section 6 and the definition errors of section 8;
+- the scope errors of section 6 and the definition errors of section 8; a
+  declaration named `original` (section 1);
 - an assignment to a constant or enum anywhere in the module set;
 - a compound assignment whose target has a call, `new`, an assignment or `<<`
   in a part it evaluates twice (PROP-32, section 3).
