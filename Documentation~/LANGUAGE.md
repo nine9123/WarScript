@@ -426,7 +426,8 @@ the defining file imports, directly or through another import: the new function
 replaces it for the whole module set, so the imported file's own functions,
 methods and top-level code (which runs before the importer's) call the
 replacement too. It must take every number of arguments the replaced function
-takes, and the same parameters if a call in the module set names them. The
+takes, and the same parameters if a call in the module set names them (not
+checked for a call in an import loaded from bytecode, which has no names left). The
 replaced function can no longer be called. Two files that do not import one
 another cannot define the same function, and a class cannot be replaced.
 

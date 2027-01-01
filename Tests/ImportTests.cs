@@ -747,6 +747,24 @@ namespace Tests
             CollectionAssert.AreEqual(bytes, again.ToArray());
         }
 
+        // The import changed since the script was saved: its named arguments
+        // were matched to its own function, which is not the one the loaded
+        // script makes it run, or to no class, a later import defining it.
+        [TestCase("fun sub(b, a) return b - a end", "fun sub(a, b) return a - b end\nprint sub(b: 1, a: 5)", "Function 'sub' is ambiguous")]
+        [TestCase("class D\n    fun sub(b, a) return b - a end\nend", "fun sub(a, b) return a - b end\nfun g() return sub(b: 1, a: 5) end", "Function 'sub' is ambiguous")]
+        [TestCase("", "fun g() return new C(b: 1, a: 5) end", "Class 'C' is defined in a file compiled after this one")]
+        public void LoadBytecode_ImportWhoseNamedArgumentsAreForAnotherDefinition_IsRejected(string main, string lib, string message)
+        {
+            var bytes = Saved("import \"lib\"\nimport \"other\"\n" + main, new Dictionary<string, string> { ["lib"] = "", ["other"] = "" });
+            var loaded = Instance("fun old() return 1 end", new Dictionary<string, string> { ["lib"] = lib, ["other"] = "class C(a, b) end" }, new List<string>());
+            Assert.IsTrue(loaded.Compile().Success);
+
+            var e = Assert.Throws<System.IO.InvalidDataException>(() => loaded.LoadBytecode(new System.IO.MemoryStream(bytes)));
+            StringAssert.Contains(message, e.Message);
+            Assert.AreEqual("lib", ((WarScript.Exception.SyntaxException)e.InnerException).ScriptName);
+            Assert.IsNotNull(loaded.GetFunction("old", 0), "the instance is unchanged");
+        }
+
         [Test]
         public void LoadBytecode_ImportFailure_KeepsTheImportOrder_ThenAGoodLoadRunsTheNewImports()
         {

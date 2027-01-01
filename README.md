@@ -943,7 +943,9 @@ print describe("sword")    # → sword: 7
 ```
 
 The replacement must take every number of arguments the original takes (`price(item, count = 1)`
-can replace `price(item)`, not the other way round), and the same parameters if a call names them.
+can replace `price(item)`, not the other way round), and the same parameters if a call names them
+(a call in an import loaded from precompiled bytecode has no names left to check, so keep the
+original's parameter order there).
 The original can no longer be called. An import's top-level code runs before the importer's, so a
 replacement it calls must not read globals the importer sets later. Two imports that do not import one another
 still cannot define the same function, and classes and native functions cannot be replaced.

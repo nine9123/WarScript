@@ -196,14 +196,16 @@ namespace WarScript
         // (CheckInstantiations); null otherwise.
         private List<(string Class, int Arguments, bool Nested, string? File, string? Source, int Line, int Column)>? _instantiations;
 
-        // While Compile() runs: every `new` with named arguments whose class
-        // may be, or could only be, one of a file compiled later (Matched:
+        // While Compile() runs, or LoadBytecode() resolves the imports: every
+        // `new` with named arguments whose class may be, or could only be,
+        // one of a file compiled later (Matched:
         // the class its names were matched to, or null), checked by
         // CheckNamedInstantiations; null otherwise.
         private List<(string Class, ClassDefinition? Matched, string? File, string? Source, int Line, int Column)>? _namedInstantiations;
 
-        // While Compile() runs: every call with named arguments that may run
-        // a function of another file than the one its names were matched to
+        // While Compile() runs, or LoadBytecode() resolves the imports: every
+        // call with named arguments that may run a function of another file
+        // than the one its names were matched to
         // (Matched; Method: an `obj.m(a: 1)`), checked by CheckNamedCalls;
         // null otherwise.
         private List<(string Name, FunctionDefinition Matched, bool Method, bool Exact, string? File, string? Source, int Line, int Column)>? _namedCalls;
@@ -734,8 +736,8 @@ namespace WarScript
                 var module = StatementParser.ParseModule(this, tokens, ScriptName);
                 _cachedCompiled = Compiler.CompileScript(this, module.TopLevel, _definitionScope);
                 CheckInstantiations();
-                CheckNamedInstantiations();
-                CheckNamedCalls();
+                CheckNamedInstantiations(_definitionScope);
+                CheckNamedCalls(_definitionScope);
                 CheckProperties();
                 CheckGlobalReads();
                 CheckCalls();
@@ -982,7 +984,10 @@ namespace WarScript
         /// definitions, which with every import share one namespace (5.8,
         /// PROP-12). Fills <see cref="ResolvedImports"/> and returns the
         /// definitions of every import resolved, in the order resolved.
-        /// Throws the compile error of the first that fails.
+        /// Throws the compile error of the first that fails, or of the first
+        /// named arguments in a source import that were matched to another
+        /// function or class than the one the module set runs: nothing would
+        /// report those at run time.
         /// </summary>
         private List<DefinitionScope> ResolveLoadedImports(IReadOnlyList<string> imports, DefinitionScope scope)
         {
@@ -990,6 +995,8 @@ namespace WarScript
             if (imports.Count == 0) return resolved;
 
             _parsingImports = resolved;
+            _namedInstantiations = new List<(string, ClassDefinition?, string?, string?, int, int)>();
+            _namedCalls = new List<(string, FunctionDefinition, bool, bool, string?, string?, int, int)>();
             scope.Declared = new Context.Definition.DeclaredDefinitions();
             DefinitionContext.PushScope(scope);
             try
@@ -999,11 +1006,15 @@ namespace WarScript
                     ResolveImport(path, 0, 0, ScriptName, null, scope, chain);
                 if (DeclareLoaded(scope, ScriptName) is { } clash)
                     throw new Exception.SyntaxException(clash).LocateIn(ScriptName, null);
+                CheckNamedInstantiations(scope);
+                CheckNamedCalls(scope);
                 return resolved;
             }
             finally
             {
                 _parsingImports = null;
+                _namedInstantiations = null;
+                _namedCalls = null;
                 ParsingFile = null;
                 ParsingSource = null;
                 scope.Declared = null;
@@ -1119,7 +1130,7 @@ namespace WarScript
         /// another class of that name may be the one created, or (null) to
         /// no class, none being known yet. Checked by
         /// <see cref="CheckNamedInstantiations"/> once every class of the
-        /// module set is known. Ignored outside <see cref="Compile"/>.
+        /// module set is known.
         /// </summary>
         internal void CheckNamedInstantiation(string className, ClassDefinition? matched, string? file, int line, int column) =>
             _namedInstantiations?.Add((className, matched, file, ParsingSource, line, column));
@@ -1131,12 +1142,14 @@ namespace WarScript
         /// not be matched, or a class <c>C</c> there takes other parameters
         /// than the one they were matched to. A class no file defines is
         /// reported by <see cref="CheckInstantiations"/>. The host's classes
-        /// do not count: the module set's hide them.
+        /// do not count: the module set's hide them. <paramref name="main"/>
+        /// is the script's own definitions (in <see cref="LoadBytecode"/>,
+        /// not installed yet).
         /// </summary>
-        private void CheckNamedInstantiations()
+        private void CheckNamedInstantiations(DefinitionScope main)
         {
             if (_namedInstantiations == null || _namedInstantiations.Count == 0) return;
-            var classes = ModuleSetClasses(host: false);
+            var classes = ModuleSetClasses(host: false, file: main);
             foreach (var (name, matched, file, source, line, column) in _namedInstantiations)
             {
                 foreach (var c in classes)
@@ -1160,8 +1173,7 @@ namespace WarScript
         /// may be the one run: any the call may reach, or, when
         /// <paramref name="exact"/>, only one replacing
         /// <paramref name="matched"/>. Checked by <see cref="CheckNamedCalls"/> once
-        /// every file of the module set is compiled. Ignored outside
-        /// <see cref="Compile"/>.
+        /// every file of the module set is compiled.
         /// </summary>
         internal void CheckNamedCall(string name, FunctionDefinition matched, bool method, bool exact, string? file, int line, int column) =>
             _namedCalls?.Add((name, matched, method, exact, file, ParsingSource, line, column));
@@ -1177,14 +1189,15 @@ namespace WarScript
         /// function was known exactly only runs another one when an importer
         /// replaced it, and is checked against that one. The host's
         /// functions do not count: they were known when the names were
-        /// matched.
+        /// matched. <paramref name="main"/> is as in
+        /// <see cref="CheckNamedInstantiations"/>.
         /// </summary>
-        private void CheckNamedCalls()
+        private void CheckNamedCalls(DefinitionScope main)
         {
             if (_namedCalls == null || _namedCalls.Count == 0) return;
             var methods = new List<DefinitionScope>();
-            foreach (var c in ModuleSetClasses(host: false)) methods.Add(c.GetDefinitionScope());
-            var topLevel = new List<DefinitionScope> { _definitionScope };
+            foreach (var c in ModuleSetClasses(host: false, file: main)) methods.Add(c.GetDefinitionScope());
+            var topLevel = new List<DefinitionScope> { main };
             if (_parsingImports != null) topLevel.AddRange(_parsingImports);
             var functions = new List<DefinitionScope>(methods);
             functions.AddRange(topLevel);
@@ -1673,12 +1686,14 @@ namespace WarScript
         /// Records an error of a module-set check (T3.8), unless the same
         /// message was already recorded at the same place (code the compiler
         /// emits twice, an ensure body inlined where a <c>break</c>/<c>next</c>
-        /// leaves it, records its uses twice).
+        /// leaves it, records its uses twice). Throws it outside
+        /// <see cref="Compile"/> (<see cref="LoadBytecode"/>).
         /// </summary>
         private void ReportCompileError(Exception.SyntaxException error)
         {
+            if (_compileErrors == null) throw error;
             var reason = error is Exception.CompileError c ? c.Reason : error.Message;
-            foreach (var e in _compileErrors!)
+            foreach (var e in _compileErrors)
                 if ((e is Exception.CompileError ce ? ce.Reason : e.Message) == reason && e.ScriptName == error.ScriptName
                     && e.Line == error.Line && e.Column == error.Column)
                     return;
